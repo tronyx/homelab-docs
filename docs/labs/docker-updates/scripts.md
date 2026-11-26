@@ -1420,12 +1420,12 @@ Searches every tracked file and every commit of the repository for the real secr
 
 ### backup_stacks.py
 
-Backs up every Compose stack of a server with restic, one stopped stack at a time, and starts each stack again. It reports to Discord, Healthchecks.io or ntfy, and can pause Healthchecks tests with Tronitor and run hooks.
+Backs up every Compose stack of a server with restic, one stopped stack at a time, and starts each stack again. On Unraid, it can back up each container or group of containers instead, with the mode `containers`. It reports to Discord, Healthchecks.io, ntfy or the notifications of Unraid, and can pause Healthchecks tests with Tronitor and run hooks.
 
 - When: once a week from a systemd timer, and by hand for a dry run, a seed or a restore. See [Weekly backups](backups.md).
 - Reads: `/etc/backup-stacks/<name>.json` (example below) and `/etc/backup-stacks/<name>.env`. It does not use the stack map.
 - Example: `python3 -I /usr/local/sbin/backup_stacks.py server-a --all --dry-run`
-- Needs: restic, and Docker with the Compose plugin.
+- Needs: restic, and Docker with the Compose plugin. The mode `containers` needs no Compose plugin.
 - Exit codes: 0 every stack backed up, 1 something failed, 2 wrong arguments, configuration file or secrets (no stack was stopped).
 
 ??? example "tools/backup_stacks.py"
@@ -1450,8 +1450,12 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
     runs `docker compose down`, never deletes a container or volume, and starts
     every stack that was running, also when the backup of that stack fails.
 
+    On Unraid, which starts containers without Compose, it backs up each
+    container, or a group of containers, instead ("mode": "containers"; see
+    Unraid below).
+
     It needs Python 3.9 or later (standard library only), Docker with the
-    Compose plugin, and restic. Run it as root.
+    Compose plugin (not needed in containers mode), and restic. Run it as root.
 
     Usage
     -----
@@ -1510,6 +1514,8 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
     are always backed up; anonymous volumes and everything else are skipped
     and listed in the report. Absolute folders, not / itself.
     host: restic's --host. Default: the machine's host name.
+    title: the name in the title of the report, "Backup of TITLE succeeded".
+    Default: NAME.
     secrets_file: default NAME.env next to the config.
     require_mount: checked before the run and before each stack. If it does not
     answer, no further stack is stopped.
@@ -1547,10 +1553,70 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
     the run's output (the journal under systemd). A hook that fails, hangs or
     cannot start is a note in the report, never a failure of the backup. On a
     SIGTERM, hooks share the time systemd allows for the stop (TimeoutStopSec).
-    manifest_dir, lock_path: default /var/lib/backup-stacks/manifests and
-    /run/backup-stacks.lock. Give manifest_dir a folder of its own: a folder
-    the tool creates is limited to root. secrets_file, require_mount,
-    manifest_dir, lock_path and tronitor.lock_dir must be absolute paths.
+    restic_path: the restic command, found on the PATH when it has no folder.
+    Default restic.
+    exclude_paths: absolute paths that restic leaves out of every backup, for
+    example a download folder inside an appdata folder.
+    cache_dir: restic's cache folder (RESTIC_CACHE_DIR), for both the backups
+    and --restic. Default: restic's own, ~/.cache/restic. Set it on a server
+    whose home folder is in RAM, such as Unraid, or the cache and the
+    temporary cache of `restic check` fill the RAM and are lost at each boot.
+    mode: "compose" (default) or "containers". In containers mode, for Unraid,
+    a unit is one container, found by name with `docker ps -a`, instead of a
+    Compose project. Its running containers stop with `docker stop -t 120`
+    (or longer, see step 4 below) and start with `docker start`. Unit names can also hold a dot. A unit
+    with no folder to back up under the data roots (its appdata lies
+    elsewhere, or it mounts nothing) fails before it stops; add it to
+    exclude when that is on purpose.
+    groups: containers mode only. Maps a unit name to a list of container
+    names, for example {"monitoring": ["Influxdb", "Grafana"]}. A grouped
+    container is not also a unit of its own. A group stops in the reverse of
+    the listed order and starts in the listed order. A member that the server
+    does not have is a note in the report and in the dry run, and so is a
+    group named like a container in no group (that container is hidden by the
+    group and not backed up).
+    snapshot: containers mode only, for example {"filesystem":
+    "/mnt/disks/pool", "name": ".backup-snapshot"}. Each unit stops, `btrfs
+    subvolume snapshot -r` makes a read-only snapshot of filesystem at
+    filesystem/name, and the unit starts again. Then restic backs up the
+    unit's paths inside the snapshot, and the snapshot is deleted. The unit
+    is down only while the snapshot is made. The snapshot path is the same
+    every night, so restic reads only the files that changed. Every path must
+    lie inside filesystem, or the unit fails before it stops. At the start of
+    a run, a leftover snapshot from a killed run is deleted. A plain folder or
+    a link of that name fails every unit and is never deleted. --seed cannot be combined
+    with snapshot.
+    extra: named sets of paths, for example {"flash": ["/boot"]}, backed up
+    without stopping anything or pausing tests, as units of their own with the
+    tag stack:NAME. They go after the other units, in the listed order, in
+    either mode. --all takes them too, and a name on the command line runs one
+    alone. exclude leaves one out. An extra with the name of a container
+    fails, and the container is still backed up.
+    In containers mode, a run with --all lists in the report each top-level
+    folder of a data root that no container mounts and no extra set names
+    ("Unused appdata"), for example the folder of a removed container. The
+    dry run lists them too.
+    notify: {"unraid": true} also sends the report as an Unraid notification
+    (normal when the run is good, alert when it is not), with the dynamix
+    notify script. Default false. Like the other channels, it can never
+    change the result of a run.
+    cleanup: containers mode only. Maps a unit to a list of {"path": FOLDER,
+    "older_than_days": N}. After the unit's stop step (also when it was not
+    running) and before the snapshot or the backup, each top-level entry of
+    FOLDER whose newest time, of the entry and of everything inside it, is
+    more than N days old is deleted. FOLDER must lie inside one of the unit's
+    backed-up folders, or the unit fails before it stops. A link is removed
+    as a link, and what it points to is never read or deleted. A FOLDER that
+    is a link, or lies under one, is not cleaned (a note says so). A missing
+    FOLDER and every error are notes, and the backup still runs. The report
+    gives the count and the space freed. The dry run counts and deletes
+    nothing. A --seed run does no cleanup.
+    manifest_dir: default /var/lib/backup-stacks/manifests. Give manifest_dir a
+    folder of its own: a folder the tool creates is limited to root.
+    lock_path: default /run/backup-stacks.lock. Two configs that may run at
+    the same time need two lock paths.
+    secrets_file, require_mount, manifest_dir, lock_path and tronitor.lock_dir
+    must be absolute paths.
 
     The secrets file
     ----------------
@@ -1576,17 +1642,49 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
     2. If require_mount does not answer, it reports and stops with exit code 2.
     3. Runs before_run and `restic unlock`.
     4. For each stack: runs before_stop, quiets its tests, stops its running
-       services (120 s grace for databases), runs `restic backup` with the tag
+       services (120 s grace for databases, or the longest stop_grace_period of
+       a running container when that is longer, because `-t` overrides it),
+       runs `restic backup` with the tag
        stack:STACK and the host, starts the services again (3 tries, then
        `docker start`), restores the tests and runs after_start. If the target
        stops answering or a backup times out, no further stack is stopped.
+       In containers mode, cleanup runs right after the stop. With a snapshot,
+       the unit starts again and its tests are restored before restic runs,
+       and the snapshot is deleted after it. The extra units go last.
     5. Unless --seed: deletes the seed snapshots of the stacks that succeeded,
        runs `restic forget --prune` with the retention, and `restic check`.
     6. Runs after_run, sends the report to each notification channel.
 
-    On SIGTERM (systemctl stop, the unit's time limit, a shutdown), the stack
-    that is down is started again, its tests are restored, after_run runs and
-    the report is sent before the tool exits.
+    On SIGTERM (systemctl stop, the unit's time limit, a shutdown) or SIGHUP (a
+    dropped SSH session, a closed terminal), the stack that is down is started
+    again, its tests are restored, after_run runs and the report is sent before
+    the tool exits. SIGKILL cannot be caught, so run a manual run in the
+    background (for example with "Run in background" in User Scripts).
+
+    Unraid
+    ------
+    Unraid rebuilds /etc, /usr/local, /var/lib and /root at each boot, so
+    Python, restic, Tronitor, this tool, its configs and its secrets live on a
+    disk, for example /mnt/disks/<disk>/tools/, and the configs name every
+    path. Two User Scripts run the tool with --config, as root:
+
+        # Each night: every container except Plex, then the flash drive
+        /mnt/disks/<disk>/tools/python/current/bin/python3 -I \\
+          /mnt/disks/<disk>/tools/backup/backup_stacks.py \\
+          --config /mnt/disks/<disk>/tools/backup/server-c-apps.json --all
+
+        # Later each night: Plex, from a btrfs snapshot
+        /mnt/disks/<disk>/tools/python/current/bin/python3 -I \\
+          /mnt/disks/<disk>/tools/backup/backup_stacks.py \\
+          --config /mnt/disks/<disk>/tools/backup/server-c-plex.json plex
+
+    A Plex snapshot holds the paths inside the btrfs snapshot, for example
+    /mnt/disks/<plex-disk>/.backup-snapshot/<folder>. To restore, add
+    `--restic restore latest --tag stack:plex --target /mnt/disks/<plex-disk>/restore`
+    to the Plex command in place of `plex`. The files appear under
+    restore/mnt/disks/<plex-disk>/.backup-snapshot/, in the layout of
+    the live folders. Stop plex, copy them back, start plex, and delete the
+    restore folder.
 
     Exit codes: 0 every stack backed up, 1 something failed (the report says
     what), 2 wrong arguments, config or secrets, another run active, or the
@@ -1597,8 +1695,10 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
     import os
     import posixpath
     import re
+    import shutil
     import signal
     import socket
+    import stat
     import subprocess
     import sys
     import time
@@ -1606,6 +1706,12 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
     from typing import Dict, List, Optional
 
     NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+    # Stack and unit names on the command line and in groups: Docker's container
+    # name rule, which also allows a dot.
+    STACK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+    MODES = ("compose", "containers")
+    SNAPSHOT_KEYS = ("filesystem", "name")
+    SNAPSHOT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
     ANONYMOUS_VOLUME = re.compile(r"[0-9a-f]{64}")
     PROJECT_LABEL = "com.docker.compose.project"
     SERVICE_LABEL = "com.docker.compose.service"
@@ -1628,6 +1734,7 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
     # Storage, OpenStack Swift, rclone.
     RESTIC_KEY_PREFIXES = ("RESTIC_", "AWS_", "B2_", "AZURE_", "GOOGLE_", "OS_", "ST_", "RCLONE_")
     TRONITOR = "tronitor"
+    RESTIC = "restic"
     GLOBAL_LOCK = "healthchecks.lock"
     # Tests in these states are not paused: a paused one may be paused by hand,
     # and a down one already alerts, so a pause would only hide the outage.
@@ -1640,7 +1747,11 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
     CONFIG_KEYS = (
         "host", "data_roots", "secrets_file", "require_mount", "last", "exclude",
         "timeout_minutes", "retention", "tronitor", "hooks", "manifest_dir", "lock_path",
+        "restic_path", "exclude_paths", "mode", "groups", "snapshot", "extra", "notify", "cleanup",
+        "cache_dir", "title",
     )
+    CLEANUP_KEYS = ("path", "older_than_days")
+    DAY_S = 86400
     RETENTION_KEYS = ("keep_last", "keep_hourly", "keep_daily", "keep_weekly", "keep_monthly", "keep_yearly")
     TRONITOR_KEYS = ("path", "lock_dir", "monitors")
     HOOK_NAMES = ("before_run", "before_stop", "after_start", "after_run")
@@ -1713,6 +1824,8 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
         config["data_roots"] = roots
         if not (isinstance(config["host"], str) and config["host"]):
             raise UsageError(f"{path}: host must be a text value")
+        if "title" in config and not (isinstance(config["title"], str) and config["title"].strip()):
+            raise UsageError(f"{path}: title must be a text value")
         for key in ("secrets_file", "manifest_dir", "lock_path"):
             if not _absolute(config[key]):
                 raise UsageError(f"{path}: {key} must be an absolute path")
@@ -1744,6 +1857,99 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
         for hook, argv in config["hooks"].items():
             if not (_words(argv) and argv):
                 raise UsageError(f"{path}: hooks.{hook} must be a list of words, for example [\"touch\", \"/run/x\"]")
+        # The two keys below are only in the config when the file gives them, so
+        # a config without them reads exactly as before.
+        if "restic_path" in config and not (isinstance(config["restic_path"], str) and config["restic_path"]):
+            raise UsageError(f"{path}: restic_path must be the restic command or its absolute path")
+        if "exclude_paths" in config:
+            excludes = config["exclude_paths"]
+            if not (isinstance(excludes, list) and all(isinstance(p, str) and p.startswith("/") for p in excludes)):
+                raise UsageError(f"{path}: exclude_paths must be a list of absolute paths")
+        mode = config.get("mode", "compose")
+        if mode not in MODES:
+            raise UsageError(f'{path}: mode must be "compose" or "containers"')
+        if "groups" in config:
+            if mode != "containers":
+                raise UsageError(f'{path}: groups only works with "mode": "containers"')
+            groups = config["groups"]
+            if not (
+                isinstance(groups, dict)
+                and all(
+                    isinstance(unit, str) and STACK_NAME.fullmatch(unit) and isinstance(members, list) and members
+                    and all(isinstance(m, str) and STACK_NAME.fullmatch(m) for m in members)
+                    for unit, members in groups.items()
+                )
+            ):
+                raise UsageError(f"{path}: groups must map each unit name to a list of container names")
+            seen = set()
+            for members in groups.values():
+                for member in members:
+                    if member in seen:
+                        raise UsageError(f"{path}: groups: {member} is in more than one group")
+                    seen.add(member)
+        if "snapshot" in config:
+            if mode != "containers":
+                raise UsageError(f'{path}: snapshot only works with "mode": "containers"')
+            _check_keys(f"{path}: snapshot", config["snapshot"], SNAPSHOT_KEYS)
+            filesystem = config["snapshot"].get("filesystem")
+            if not (_absolute(filesystem) and posixpath.normpath(filesystem) != "/"):
+                raise UsageError(f"{path}: snapshot.filesystem must be an absolute folder, not /")
+            snapshot_name = config["snapshot"].get("name")
+            if not (
+                isinstance(snapshot_name, str)
+                and SNAPSHOT_NAME.fullmatch(snapshot_name)
+                and snapshot_name not in (".", "..")
+            ):
+                raise UsageError(f"{path}: snapshot.name must be one folder name, for example .backup-snapshot")
+            config["snapshot"] = {"filesystem": posixpath.normpath(filesystem), "name": snapshot_name}
+        if "extra" in config:
+            extra = config["extra"]
+            if not (
+                isinstance(extra, dict)
+                and all(
+                    isinstance(unit, str) and STACK_NAME.fullmatch(unit) and _words(paths) and paths
+                    and all(p.startswith("/") for p in paths)
+                    for unit, paths in extra.items()
+                )
+            ):
+                raise UsageError(f'{path}: extra must map each name to a list of absolute paths, for example {{"flash": ["/boot"]}}')
+        if "notify" in config:
+            _check_keys(f"{path}: notify", config["notify"], NOTIFY_KEYS)
+            if not isinstance(config["notify"].get("unraid", False), bool):
+                raise UsageError(f"{path}: notify.unraid must be true or false")
+        if "cleanup" in config:
+            if mode != "containers":
+                raise UsageError(f'{path}: cleanup only works with "mode": "containers"')
+            cleanup = config["cleanup"]
+            if not (
+                isinstance(cleanup, dict)
+                and all(
+                    isinstance(unit, str) and STACK_NAME.fullmatch(unit) and isinstance(entries, list) and entries
+                    for unit, entries in cleanup.items()
+                )
+            ):
+                raise UsageError(
+                    f'{path}: cleanup must map each unit name to a list of {{"path": ..., "older_than_days": N}}'
+                )
+            normalised = {}
+            for unit, entries in cleanup.items():
+                normalised[unit] = []
+                for entry in entries:
+                    _check_keys(f"{path}: cleanup.{unit}", entry, CLEANUP_KEYS)
+                    folder = entry.get("path")
+                    folder = posixpath.normpath(folder) if isinstance(folder, str) and folder.startswith("/") else None
+                    if folder is None or folder in roots or not any(_inside(folder, root) for root in roots):
+                        raise UsageError(
+                            f"{path}: cleanup.{unit}: path must be a folder inside a data root, not / or a data root itself"
+                        )
+                    if not _positive(entry.get("older_than_days")):
+                        raise UsageError(f"{path}: cleanup.{unit}: older_than_days must be a whole number above 0")
+                    normalised[unit].append({"path": folder, "older_than_days": entry["older_than_days"]})
+            config["cleanup"] = normalised
+        if "cache_dir" in config and not (
+            isinstance(config["cache_dir"], str) and config["cache_dir"].startswith("/")
+        ):
+            raise UsageError(f"{path}: cache_dir must be an absolute folder")
         return config
 
 
@@ -1888,6 +2094,43 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
         )
 
 
+    def running_names(containers):
+        """mode containers: the names of the running containers, in the order given."""
+        return [
+            _container_name(c) for c in containers if (c.get("State") or {}).get("Status") == "running"
+        ]
+
+
+    def stop_grace(containers):
+        """The seconds that a unit gets to stop: STOP_GRACE_S, or longer when a running container asks for it.
+
+        A stack file sets a longer time with stop_grace_period, which Docker keeps as
+        Config.StopTimeout. `docker compose stop -t` overrides it, so the backup passes the
+        longest one on, for example 300 seconds for a torrent client.
+        """
+        asked = [
+            (c.get("Config") or {}).get("StopTimeout")
+            for c in containers
+            if (c.get("State") or {}).get("Status") == "running"
+        ]
+        return max([STOP_GRACE_S] + [t for t in asked if isinstance(t, int) and not isinstance(t, bool)])
+
+
+    def _run_command(runner, args, timeout=DOCKER_TIMEOUT_S):
+        """Run a command from /. Return its output, or raise StepError with its last line."""
+        try:
+            result = runner(args, capture_output=True, text=True, cwd="/", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise StepError(f"{' '.join(args[:5])} timed out after {timeout} seconds")
+        except OSError as error:
+            # For example btrfs not on the PATH of a User Script: name the command.
+            raise StepError(f"{args[0]} could not run: {error.strerror or type(error).__name__}")
+        if result.returncode != 0:
+            lines = (result.stderr or result.stdout or "").strip().splitlines()
+            raise StepError(lines[-1] if lines else f"{' '.join(args[:5])} failed")
+        return result.stdout
+
+
     class Docker:
         """The only Docker commands the backup uses: list, inspect, stop, start.
 
@@ -1898,14 +2141,7 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
             self.runner = runner
 
         def _run(self, args, timeout=DOCKER_TIMEOUT_S):
-            try:
-                result = self.runner(args, capture_output=True, text=True, cwd="/", timeout=timeout)
-            except subprocess.TimeoutExpired:
-                raise StepError(f"{' '.join(args[:5])} timed out after {timeout} seconds")
-            if result.returncode != 0:
-                lines = (result.stderr or result.stdout or "").strip().splitlines()
-                raise StepError(lines[-1] if lines else f"{' '.join(args[:5])} failed")
-            return result.stdout
+            return _run_command(self.runner, args, timeout)
 
         def projects(self):
             out = self._run(["docker", "ps", "-a", "--format", '{{.Label "' + PROJECT_LABEL + '"}}'])
@@ -1917,13 +2153,14 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
                 return []
             return json.loads(self._run(["docker", "inspect"] + ids))
 
-        def stop(self, project, services):
-            # Databases get 120 s to shut down cleanly before Docker kills them.
-            # Compose stops one dependency level at a time, so the command
-            # itself gets a longer limit.
+        def stop(self, project, services, grace=STOP_GRACE_S):
+            # Databases get 120 s to shut down cleanly before Docker kills them,
+            # or longer when a container asks for it (stop_grace). Compose stops
+            # one dependency level at a time, so the command itself gets a longer
+            # limit.
             self._run(
-                ["docker", "compose", "-p", project, "stop", "-t", str(STOP_GRACE_S)] + list(services),
-                timeout=STOP_TIMEOUT_S,
+                ["docker", "compose", "-p", project, "stop", "-t", str(grace)] + list(services),
+                timeout=max(STOP_TIMEOUT_S, grace + 60),
             )
 
         def start(self, project, services):
@@ -1934,12 +2171,124 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
             self._run(["docker", "start"] + list(ids))
 
 
+    class Containers(Docker):
+        """mode containers: a unit is one container by name, or a group from the config.
+
+        Unraid starts its containers without Compose, so they have no project
+        label. Names match exactly, as Docker matches them.
+        """
+
+        def __init__(self, groups=None, runner=subprocess.run):
+            super().__init__(runner)
+            self.groups = dict(groups or {})
+            self.grouped = {name for members in self.groups.values() for name in members}
+
+        def _names(self):
+            out = self._run(["docker", "ps", "-a", "--format", "{{.Names}}"])
+            return {line.strip() for line in out.splitlines() if line.strip()}
+
+        def projects(self):
+            names = self._names()
+            units = {name for name in names if name not in self.grouped}
+            units.update(group for group, members in self.groups.items() if any(m in names for m in members))
+            return sorted(units)
+
+        def containers(self, unit):
+            names = self._names()
+            found = [name for name in self.groups.get(unit, [unit]) if name in names]
+            if not found:
+                return []
+            return json.loads(self._run(["docker", "inspect"] + found))
+
+        def all_containers(self):
+            """Every container on the server, also the excluded ones, for the unused folders."""
+            names = sorted(self._names())
+            if not names:
+                return []
+            return json.loads(self._run(["docker", "inspect"] + names))
+
+        def name_clashes(self):
+            """Group names that are also the name of a container in no group.
+
+            Such a container and the group become one unit, so the container
+            itself is never backed up.
+            """
+            names = self._names()
+            return sorted(group for group in self.groups if group in names and group not in self.grouped)
+
+        def missing(self, unit):
+            """The members of a group that the server does not have, in group order."""
+            if unit not in self.groups:
+                return []
+            names = self._names()
+            return [name for name in self.groups[unit] if name not in names]
+
+        def stop(self, unit, names, grace=STOP_GRACE_S):
+            # One container at a time, the last listed first, so that a database
+            # listed first stops after the containers that use it. docker stop
+            # waits up to grace seconds, so the command gets that and a minute.
+            for name in reversed(list(names)):
+                self._run(["docker", "stop", "-t", str(grace), name], timeout=max(DOCKER_TIMEOUT_S, grace + 60))
+
+        def start(self, unit, names):
+            for name in names:
+                self._run(["docker", "start", name])
+
+
+    class Btrfs:
+        """snapshot: the read-only btrfs snapshot that a unit is backed up from.
+
+        It only ever deletes its own path, and only when btrfs says that the
+        path is a subvolume, so a plain folder of that name is never touched.
+        """
+
+        def __init__(self, filesystem, name, runner=subprocess.run, islink=os.path.islink):
+            self.filesystem = filesystem.rstrip("/") or "/"
+            self.name = name
+            self.path = posixpath.join(self.filesystem, name)
+            self.runner = runner
+            self.islink = islink
+
+        def is_link(self):
+            """True for a link at the snapshot path, also one whose target is gone."""
+            return self.islink(self.path)
+
+        def is_subvolume(self):
+            # btrfs follows a link, so a link to another subvolume would be
+            # deleted through it. A link is never the tool's snapshot.
+            if self.islink(self.path):
+                return False
+            try:
+                result = self.runner(
+                    ["btrfs", "subvolume", "show", self.path],
+                    capture_output=True, text=True, cwd="/", timeout=DOCKER_TIMEOUT_S,
+                )
+            except (subprocess.TimeoutExpired, OSError):
+                return False
+            return result.returncode == 0
+
+        def create(self):
+            _run_command(self.runner, ["btrfs", "subvolume", "snapshot", "-r", self.filesystem, self.path])
+
+        def delete(self):
+            if self.is_subvolume():
+                _run_command(self.runner, ["btrfs", "subvolume", "delete", self.path])
+
+        def inside(self, path):
+            """The same path in the snapshot. StepError if it is not inside the filesystem."""
+            if not _inside(path, self.filesystem):
+                raise StepError(f"{path} is not inside {self.filesystem}")
+            rest = path[len(self.filesystem):].lstrip("/")
+            return posixpath.join(self.path, rest) if rest else self.path
+
+
     class Restic:
         """Runs restic with the repository and password in its environment only."""
 
-        def __init__(self, env, popen=subprocess.Popen):
+        def __init__(self, env, popen=subprocess.Popen, path=RESTIC):
             self.env = env
             self.popen = popen
+            self.path = path
 
         def run(self, args, timeout):
             """Return (returncode, stdout, stderr). returncode is None after a timeout.
@@ -1949,7 +2298,7 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
             left behind, so the caller can still start the stack again.
             """
             process = self.popen(
-                ["restic"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env
+                [self.path] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env
             )
             try:
                 out, err = process.communicate(timeout=timeout)
@@ -2176,6 +2525,8 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
         notes: List[str] = field(default_factory=list)
         error: Optional[str] = None
         still_stopped: bool = False
+        extra: bool = False
+        cleaned: tuple = (0, 0)
 
 
     def _write_manifest(manifest_dir, project, containers):
@@ -2226,62 +2577,249 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
         data_roots=("/home",),
         hooks=None,
         hook=run_hook,
+        exclude_paths=(),
+        running=running_services,
+        snapshot=None,
+        cleanup=(),
+        clean=None,
+        require_paths=False,
     ):
         """Back up one stack: quiet its tests, stop it, run restic, start it again.
 
         The start and the restore of the tests run even when restic fails or
         times out, and on SIGTERM. A seed run neither stops the stack nor
         touches its tests.
+
+        With a snapshot, the stack starts again right after the snapshot is
+        made, its tests are restored, and restic reads the snapshot. The
+        snapshot is deleted at the end, also after a failure.
+
+        cleanup runs after the stop step and before the snapshot or the backup.
+        Its errors are notes, so it can never keep a container stopped.
         """
         result = StackResult(project)
         containers = docker.containers(project)
         paths, result.skipped = select_paths(containers, data_roots)
         result.paths, result.missing = existing_paths(paths, exists=exists)
+        problem = (_nothing_to_back_up(paths, result.paths) if require_paths else None) or _cleanup_problem(
+            project, cleanup, result.paths
+        )
+        if problem:
+            result.ok, result.error = False, problem
+            return result
+        backup_paths = result.paths
+        if snapshot is not None:
+            # Before the stop: a path outside the filesystem fails the unit
+            # while it is still running.
+            try:
+                backup_paths = [snapshot.inside(p) for p in result.paths]
+            except StepError as error:
+                result.ok, result.error = False, str(error)
+                return result
+            exclude_paths = [snapshot.inside(p) if _inside(p, snapshot.filesystem) else p for p in exclude_paths]
         manifest_path = _write_manifest(manifest_dir, project, containers)
-        services = running_services(containers)
+        services = running(containers)
         result.was_running = bool(services)
 
         quiet = Quiet()
         quieted = False
         stopped_at = None
+        started = False
+        snapshot_tried = False
+
+        def start_again():
+            nonlocal started
+            if stopped_at is not None and not started:
+                started = True
+                _start_again(project, services, containers, docker, result, sleep)
+                result.downtime_s = clock() - stopped_at
+
+        def restore():
+            nonlocal quieted
+            if quieted:
+                quieted = False
+                result.notes.extend(restore_monitors(quiet, tronitor, sleep=sleep))
+
         try:
             try:
-                if not seed:
-                    _call_hook(hooks, hook, "before_stop", {"BACKUP_STACK": project}, result.notes)
-                    if tronitor is not None and monitors:
-                        quieted = True
-                        quiet_monitors(monitors, tronitor, lock_dir, quiet)
-                        result.notes.extend(quiet.notes)
-                    if services:
-                        # Set before the stop: a stop that fails partway has
-                        # already stopped some containers, so start them again.
-                        stopped_at = clock()
-                        docker.stop(project, services)
-                tags = ["--tag", f"stack:{project}"] + (["--tag", "seed"] if seed else [])
-                args = ["backup", "--json", "--host", server] + tags + result.paths + [manifest_path]
-                returncode, stdout, stderr = restic.run(args, None if seed else timeout_s)
-                result.added_bytes = _data_added(stdout)
-                if returncode == 3:
-                    result.ok, result.error = False, "some files could not be read"
-                elif returncode != 0:
-                    result.ok, result.error = False, _last_line(stderr, f"restic exited with {returncode}")
-            except StepError as error:
-                result.ok, result.error = False, str(error)
-            except BaseException:
-                # SIGTERM or an unexpected error: after_start must not hear "ok".
-                result.ok, result.error = False, result.error or "interrupted"
-                raise
+                try:
+                    if not seed:
+                        _call_hook(hooks, hook, "before_stop", {"BACKUP_STACK": project}, result.notes)
+                        if tronitor is not None and monitors:
+                            quieted = True
+                            quiet_monitors(monitors, tronitor, lock_dir, quiet)
+                            result.notes.extend(quiet.notes)
+                        if services:
+                            # Set before the stop: a stop that fails partway has
+                            # already stopped some containers, so start them again.
+                            stopped_at = clock()
+                            docker.stop(project, services, stop_grace(containers))
+                        _clean(cleanup, clean or clean_old, result)
+                    if snapshot is not None:
+                        snapshot_tried = True
+                        snapshot.create()
+                        # The containers run again while restic reads the snapshot.
+                        start_again()
+                        restore()
+                    tags = ["--tag", f"stack:{project}"] + (["--tag", "seed"] if seed else [])
+                    excludes = [word for p in exclude_paths for word in ("--exclude", p)]
+                    args = ["backup", "--json", "--host", server] + tags + excludes + backup_paths + [manifest_path]
+                    returncode, stdout, stderr = restic.run(args, None if seed else timeout_s)
+                    result.added_bytes = _data_added(stdout)
+                    if returncode == 3:
+                        _fail(result, "some files could not be read")
+                    elif returncode != 0:
+                        _fail(result, _last_line(stderr, f"restic exited with {returncode}"))
+                except StepError as error:
+                    _fail(result, str(error))
+                except BaseException:
+                    # SIGTERM or an unexpected error: after_start must not hear "ok".
+                    result.ok, result.error = False, result.error or "interrupted"
+                    raise
+                finally:
+                    start_again()
             finally:
-                if stopped_at is not None:
-                    _start_again(project, services, containers, docker, result, sleep)
-                    result.downtime_s = clock() - stopped_at
+                restore()
+                if not seed:
+                    extra = {"BACKUP_STACK": project, "BACKUP_STACK_OK": "1" if result.ok else "0"}
+                    _call_hook(hooks, hook, "after_start", extra, result.notes)
         finally:
-            if quieted:
-                result.notes.extend(restore_monitors(quiet, tronitor, sleep=sleep))
-            if not seed:
-                extra = {"BACKUP_STACK": project, "BACKUP_STACK_OK": "1" if result.ok else "0"}
-                _call_hook(hooks, hook, "after_start", extra, result.notes)
+            if snapshot_tried:
+                try:
+                    snapshot.delete()
+                except StepError as error:
+                    # The next run removes it before it stops anything.
+                    result.notes.append(f"could not delete the snapshot: {error}")
         return result
+
+
+    def _raise(error):
+        raise error
+
+
+    def _newest(entry):
+        """(newest lstat mtime, bytes of regular files) of entry and everything below it.
+
+        Links are never followed. An unreadable folder raises OSError, so an
+        entry whose age is not known is kept.
+        """
+        info = os.lstat(entry)
+        if not stat.S_ISDIR(info.st_mode):
+            return info.st_mtime, info.st_size if stat.S_ISREG(info.st_mode) else 0
+        newest, size = info.st_mtime, 0
+        for folder, folders, files in os.walk(entry, followlinks=False, onerror=_raise):
+            for name in folders + files:
+                child = os.lstat(os.path.join(folder, name))
+                newest = max(newest, child.st_mtime)
+                if stat.S_ISREG(child.st_mode):
+                    size += child.st_size
+        return newest, size
+
+
+    def clean_old(path, older_than_days, now=time.time, dry=False):
+        """Delete each top-level entry of path whose newest time is more than N days old.
+
+        Return (count, freed_bytes, notes). A link is removed as a link, and
+        what it points to is never read or deleted. A path that is missing, a
+        link or not a folder is a note. An error on one entry is a note, and
+        the next entry goes on. With dry, nothing is deleted.
+        """
+        if os.path.islink(path):
+            return 0, 0, [f"{path} is a link, not cleaned"]
+        parent = os.path.dirname(path)
+        while parent and parent != os.path.dirname(parent):
+            if os.path.islink(parent):
+                # Deleting below a link would delete outside the backed-up folder.
+                return 0, 0, [f"{path} lies under a link ({parent}), not cleaned"]
+            parent = os.path.dirname(parent)
+        if not os.path.isdir(path):
+            return 0, 0, [f"{path} does not exist"]
+        limit = now() - older_than_days * DAY_S
+        count, freed, notes = 0, 0, []
+        try:
+            names = sorted(os.listdir(path))
+        except OSError as error:
+            return 0, 0, [f"could not read {path}: {type(error).__name__}"]
+        for name in names:
+            entry = os.path.join(path, name)
+            try:
+                newest, size = _newest(entry)
+                if newest >= limit:
+                    continue
+                if not dry:
+                    info = os.lstat(entry)
+                    if stat.S_ISDIR(info.st_mode):
+                        shutil.rmtree(entry)
+                    else:
+                        os.unlink(entry)
+                count += 1
+                freed += size
+            except OSError as error:
+                notes.append(f"could not clean {name}: {type(error).__name__}")
+        return count, freed, notes
+
+
+    def _clean(cleanup, clean, result):
+        """Run each cleanup entry. Any error is a note: the backup and the start must still run."""
+        count, freed = 0, 0
+        for entry in cleanup:
+            try:
+                removed, size, notes = clean(entry["path"], entry["older_than_days"])
+            except Exception as error:
+                result.notes.append(f"cleanup of {entry['path']} failed: {type(error).__name__}")
+                continue
+            count, freed = count + removed, freed + size
+            result.notes.extend(notes)
+        result.cleaned = (count, freed)
+
+
+    def _nothing_to_back_up(selected, present):
+        """containers mode: an error when a unit has no folder to back up, so it never stops for nothing.
+
+        On Unraid a container whose appdata lies outside the data roots (for
+        example /mnt/user/appdata) would otherwise be stopped, back up only its
+        manifest and be reported ok. The hint has no semicolon, because the
+        report joins errors with one.
+        """
+        hint = " (add the unit to exclude if that is on purpose)"
+        if not selected:
+            return "nothing to back up: no mount under the data roots" + hint
+        if not present:
+            return "nothing to back up: its folders are missing" + hint
+        return None
+
+
+    def _cleanup_problem(project, cleanup, paths):
+        """An error if a cleanup path is not inside one of the unit's backup paths (and not one itself)."""
+        for entry in cleanup:
+            folder = entry["path"]
+            if not any(folder != p and _inside(folder, p) for p in paths):
+                return f"cleanup path {folder} is not inside a backed-up folder of {project}"
+        return None
+
+
+    def back_up_extra(name, paths, *, server, restic, timeout_s, exclude_paths=(), exists=os.path.exists):
+        """Back up an extra unit: a set of paths, without stopping anything or pausing tests."""
+        result = StackResult(name, extra=True)
+        result.paths, result.missing = existing_paths(list(paths), exists=exists)
+        if not result.paths:
+            result.ok, result.error = False, "none of its paths exist"
+            return result
+        excludes = [word for p in exclude_paths for word in ("--exclude", p)]
+        args = ["backup", "--json", "--host", server, "--tag", f"stack:{name}"] + excludes + result.paths
+        returncode, stdout, stderr = restic.run(args, timeout_s)
+        result.added_bytes = _data_added(stdout)
+        if returncode == 3:
+            _fail(result, "some files could not be read")
+        elif returncode != 0:
+            _fail(result, _last_line(stderr, f"restic exited with {returncode}"))
+        return result
+
+
+    def _fail(result, message):
+        """Mark the stack failed. A message from an earlier step (STILL STOPPED) is kept."""
+        result.ok = False
+        result.error = f"{result.error}; {message}" if result.error else message
 
 
     def _start_again(project, services, containers, docker, result, sleep):
@@ -2329,6 +2867,7 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
         forget_error: Optional[str] = None
         check_error: Optional[str] = None
         seeds_removed: int = 0
+        unused: List[str] = field(default_factory=list)
 
         @property
         def ok(self):
@@ -2350,6 +2889,9 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
     NTFY_WAIT_S = 10
     PING_WAIT_S = 30
     HTTP_TIMEOUT_S = 10
+    UNRAID_NOTIFY = "/usr/local/emhttp/plugins/dynamix/scripts/notify"
+    UNRAID_TIMEOUT_S = 30
+    NOTIFY_KEYS = ("unraid",)
 
 
     def human_size(n):
@@ -2381,9 +2923,11 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
             parts = ["ok"]
             if s.downtime_s > 0:
                 parts.append(f"down {_duration(s.downtime_s)}")
-            elif not s.was_running:
+            elif not s.was_running and not s.extra:
                 parts.append("was not running")
             parts.append(f"added {human_size(s.added_bytes)}")
+            if s.cleaned[0]:
+                parts.append(f"cleaned {s.cleaned[0]} ({human_size(s.cleaned[1])})")
             lines.append(f"{s.name}: {', '.join(parts)}")
         lines.append(f"Took {_duration(max(0.0, report.finished - report.started))}")
         lines.extend(f"Error: {error}" for error in report.errors)
@@ -2395,6 +2939,8 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
         missing = [f"{s.name} {' '.join(s.missing)}" for s in report.stacks if s.missing]
         if missing:
             lines.append(f"Missing paths: {'; '.join(missing)}")
+        if report.unused:
+            lines.append(f"Unused appdata: {', '.join(report.unused)}")
         notes = [f"{s.name}: {note}" for s in report.stacks for note in s.notes] + report.notes
         if notes:
             lines.append(f"Notes: {'; '.join(notes)}")
@@ -2440,15 +2986,24 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
 
 
     class Notify:
-        """Sends the report to each channel that has a URL: Discord, ntfy, Healthchecks.io.
+        """Sends the report to each channel that has a URL: Discord, ntfy, Healthchecks.io,
+        and to Unraid's notifications when unraid is true.
 
         Nothing here can change the result of a run: every error is printed with
-        the HTTP status or the error type only, never a URL or token, and then
-        ignored.
+        the HTTP status, the exit code or the error type only, never a URL or
+        token, and then ignored.
         """
 
         def __init__(
-            self, discord_url=None, ping_url=None, ntfy_url=None, ntfy_token=None, post=real_post, sleep=time.sleep
+            self,
+            discord_url=None,
+            ping_url=None,
+            ntfy_url=None,
+            ntfy_token=None,
+            post=real_post,
+            sleep=time.sleep,
+            unraid=False,
+            runner=subprocess.run,
         ):
             self.discord_url = discord_url or None
             self.ping_url = ping_url.rstrip("/") if ping_url else None
@@ -2456,6 +3011,23 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
             self.ntfy_token = ntfy_token or None
             self.post = post
             self.sleep = sleep
+            self.unraid = bool(unraid)
+            self.runner = runner
+
+        def _send_unraid(self, report, text):
+            lines = text.splitlines()
+            title = lines[0]
+            argv = [
+                UNRAID_NOTIFY, "-e", "backup-stacks", "-i", "normal" if report.ok else "alert",
+                "-s", title, "-d", lines[1] if len(lines) > 1 else title, "-m", text,
+            ]
+            try:
+                result = self.runner(argv, capture_output=True, text=True, timeout=UNRAID_TIMEOUT_S)
+            except Exception as error:  # a missing or hanging script must never break the run
+                print(f"could not send the Unraid notification ({type(error).__name__})")
+                return
+            if result.returncode != 0:
+                print(f"could not send the Unraid notification (exit code {result.returncode})")
 
         def _send(self, url, body, headers):
             try:
@@ -2482,6 +3054,8 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
 
         def finish(self, report):
             text = format_report(report)
+            if self.unraid:
+                self._send_unraid(report, text)
             if self.discord_url:
                 body = json.dumps(discord_payload(report)).encode("utf-8")
                 status = self._send(self.discord_url, body, {"Content-Type": "application/json"})
@@ -2563,11 +3137,123 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
             ("exclude", settings.get("exclude") or []),
             ("last", settings.get("last") or []),
             ("tronitor.monitors", list(monitors)),
+            # A renamed unit would otherwise stop its cleanup without a word.
+            ("cleanup", list(settings.get("cleanup") or {})),
         ):
             missing = [name for name in wanted if name not in present]
             if missing:
                 notes.append(f"{label} names no stack: {', '.join(missing)}")
         return notes
+
+
+    def group_notes(settings, docker):
+        """mode containers: notes on groups that would hide a container without a word.
+
+        One note per group that names a container the server does not have (a
+        renamed container drops out of its group; the rest is still backed up),
+        and one per group named like a container in no group (that container is
+        then never backed up).
+        """
+        if settings.get("mode") != "containers":
+            return []
+        notes = []
+        if settings.get("groups"):
+            try:
+                clashes = docker.name_clashes()
+            except StepError:
+                clashes = []
+            notes.extend(
+                f"groups.{group} has the name of a container in no group, which is not backed up" for group in clashes
+            )
+        for group in sorted(settings.get("groups") or {}):
+            try:
+                gone = docker.missing(group)
+            except StepError:
+                continue
+            if gone:
+                notes.append(f"groups.{group} names no container: {', '.join(gone)}")
+        return notes
+
+
+    def _select_units(stacks, settings, present):
+        """Return (names, extra_names, unknown, excluded) for a run.
+
+        stacks is None for --all: every unit and every extra not in exclude.
+        Otherwise only the names given, and the names that are neither a unit
+        nor an extra are unknown.
+        """
+        extras = list(settings.get("extra") or {})
+        exclude = settings.get("exclude") or []
+        if stacks is None:
+            excluded = [name for name in present if name in exclude] + [name for name in extras if name in exclude]
+            names = [name for name in present if name not in exclude]
+            extra_names = [name for name in extras if name not in exclude]
+            return names, extra_names, [], excluded
+        unknown = sorted(set(stacks) - set(present) - set(extras))
+        names = [name for name in stacks if name in present]
+        extra_names = [name for name in extras if name in stacks]
+        return names, extra_names, unknown, []
+
+
+    def paths_of_extras(settings):
+        """Every path of every extra set of a config, in the listed order."""
+        return [path for paths in (settings.get("extra") or {}).values() for path in paths]
+
+
+    def unused_folders(data_roots, containers, extra_paths=(), listdir=os.listdir, isdir=os.path.isdir):
+        """The top-level folders of the data roots that no container mounts.
+
+        A mount covers a folder when it is the folder, lies inside it, or is
+        the data root itself. A mount above the data root (/ or /mnt) covers
+        nothing. containers is every container on the server, also the
+        excluded ones. A path of an extra set covers a folder in the same way,
+        because the extra set backs it up. That is so for the folder of a job
+        that runs with --rm and has no container between two runs. Hidden
+        folders (a name that starts with a dot) and a data root that cannot be
+        read are left out.
+        """
+        sources = [
+            posixpath.normpath(m["Source"]) for c in containers for m in c.get("Mounts") or [] if m.get("Source")
+        ] + [posixpath.normpath(p) for p in extra_paths]
+        unused = []
+        for root in data_roots:
+            try:
+                entries = listdir(root)
+            except OSError:
+                continue
+            for entry in sorted(entries):
+                folder = posixpath.join(root, entry)
+                if entry.startswith(".") or not isdir(folder):
+                    continue
+                # A mount above the data root (/ or /mnt, as host-metrics containers
+                # do) says nothing about one folder, so only the root itself or a
+                # path inside it counts.
+                if not any(_inside(s, folder) or (_inside(folder, s) and _inside(s, root)) for s in sources):
+                    unused.append(folder)
+        return unused
+
+
+    def _clear_leftover(snapshot, exists, notes):
+        """Remove the snapshot of a run that was killed. Return an error that fails every unit, or None.
+
+        A folder of that name that is not a subvolume is never deleted. A link
+        there fails too, also a broken one: exists() is False for it, but btrfs
+        could not make the snapshot after the stop.
+        """
+        if not exists(snapshot.path) and not snapshot.is_link():
+            return None
+        if not snapshot.is_subvolume():
+            return f"{snapshot.path} exists and is not a snapshot"
+        try:
+            snapshot.delete()
+        except StepError as error:
+            return f"could not remove the leftover snapshot: {error}"
+        notes.append("removed a leftover snapshot")
+        return None
+
+
+    def _running_for(settings):
+        return running_names if settings.get("mode") == "containers" else running_services
 
 
     def run(
@@ -2587,13 +3273,14 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
         exists=os.path.exists,
         now=time.time,
         hook=run_hook,
+        snapshot=None,
     ):
         """Back up the stacks of one server and report. Return (exit_code, report).
 
         stacks is a list of project names, or None for every project.
         Exit codes: 0 all good, 1 something failed, 2 nothing was touched.
         """
-        report = Report(server, seed=seed, started=now())
+        report = Report(settings.get("title") or server, seed=seed, started=now())
         host = settings.get("host") or server
         monitors = (settings.get("tronitor") or {}).get("monitors") or {}
         lock_dir = (settings.get("tronitor") or {}).get("lock_dir")
@@ -2631,39 +3318,69 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
                 except StepError as error:
                     report.errors.append(f"could not list stacks: {error}")
                     present = []
-                if stacks is None:
-                    names = [name for name in present if name not in (settings.get("exclude") or [])]
-                else:
-                    report.unknown = sorted(set(stacks) - set(present))
-                    names = [name for name in stacks if name in present]
-                report.notes.extend(config_name_notes(settings, present))
+                names, extra_names, report.unknown, _excluded = _select_units(stacks, settings, present)
+                extras = settings.get("extra") or {}
+                report.notes.extend(config_name_notes(settings, present + list(extras) if present else []))
+                report.notes.extend(group_notes(settings, docker))
+                if settings.get("mode") == "containers" and stacks is None:
+                    try:
+                        report.unused = unused_folders(
+                            settings.get("data_roots") or [], docker.all_containers(), paths_of_extras(settings)
+                        )
+                    except StepError as error:
+                        report.notes.append(f"could not list unused appdata: {error}")
+                blocked = _clear_leftover(snapshot, exists, report.notes) if snapshot is not None else None
 
+                timeout_s = int(settings.get("timeout_minutes") or 60) * 60
+                jobs = [(name, False) for name in order_stacks(names, settings.get("last") or [])]
+                jobs += [(name, True) for name in extra_names]
                 target_dead = False
-                for name in order_stacks(names, settings.get("last") or []):
+                for name, is_extra in jobs:
+                    if blocked and not is_extra:
+                        report.stacks.append(StackResult(name, ok=False, error=blocked))
+                        continue
                     # Once the backup target stops answering, stop no more stacks:
                     # each would wait out the time limit while it is down.
                     if not target_dead and mount and not mount_ok(mount):
                         target_dead = True
                     if target_dead:
-                        report.stacks.append(StackResult(name, ok=False, error=DEAD_TARGET))
+                        report.stacks.append(StackResult(name, ok=False, error=DEAD_TARGET, extra=is_extra))
                         continue
                     try:
-                        result = back_up_stack(
-                            name,
-                            server=host,
-                            docker=docker,
-                            restic=restic,
-                            tronitor=tronitor,
-                            monitors=monitors.get(name, []),
-                            seed=seed,
-                            timeout_s=int(settings.get("timeout_minutes") or 60) * 60,
-                            manifest_dir=manifest_dir,
-                            lock_dir=lock_dir,
-                            data_roots=settings.get("data_roots") or ["/home"],
-                            hooks=hooks,
-                            hook=hook,
-                            exists=exists,
-                        )
+                        if is_extra and name in present:
+                            result = StackResult(name, ok=False, error=f"{name} is also a container", extra=True)
+                        elif is_extra:
+                            result = back_up_extra(
+                                name,
+                                extras[name],
+                                server=host,
+                                restic=restic,
+                                timeout_s=timeout_s,
+                                exclude_paths=settings.get("exclude_paths") or [],
+                                exists=exists,
+                            )
+                        else:
+                            result = back_up_stack(
+                                name,
+                                server=host,
+                                docker=docker,
+                                restic=restic,
+                                tronitor=tronitor,
+                                monitors=monitors.get(name, []),
+                                seed=seed,
+                                timeout_s=timeout_s,
+                                manifest_dir=manifest_dir,
+                                lock_dir=lock_dir,
+                                data_roots=settings.get("data_roots") or ["/home"],
+                                hooks=hooks,
+                                hook=hook,
+                                exists=exists,
+                                exclude_paths=settings.get("exclude_paths") or [],
+                                running=_running_for(settings),
+                                snapshot=snapshot,
+                                cleanup=(settings.get("cleanup") or {}).get(name, []),
+                                require_paths=settings.get("mode") == "containers",
+                            )
                     except StepError as error:
                         result = StackResult(name, ok=False, error=str(error))
                     except OSError as error:
@@ -2698,10 +3415,11 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
                     if returncode != 0:
                         report.check_error = _last_line(err, f"restic check exited with {returncode}")
                 finished.append(True)
-            except SystemExit:
-                # systemctl stop, the unit's time limit or a shutdown. The stack
-                # that was down has been started by its own finally; report it.
-                report.errors.append("the run was stopped (SIGTERM)")
+            except SystemExit as stop:
+                # systemctl stop, the unit's time limit, a shutdown or a hang-up.
+                # The stack that was down has been started by its own finally;
+                # report it.
+                report.errors.append(f"the run was stopped ({_signal_name(stop.code)})")
                 after_run()
                 report.finished = now()
                 notify.finish(report)
@@ -2723,25 +3441,29 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
 
         config_dir = CONFIG_DIR
 
-        def docker(self):
+        def docker(self, config=None):
+            """Containers in mode containers, else Compose projects."""
+            if config and config.get("mode") == "containers":
+                return Containers(config.get("groups") or {})
             return Docker()
 
         def secrets(self, path):
             return load_secrets(path)
 
-        def restic(self, secrets):
-            return Restic(restic_env(secrets))
+        def restic(self, secrets, path=RESTIC):
+            return Restic(restic_env(secrets), path=path)
 
         def tronitor(self, config):
             """None without a tronitor block in the config."""
             return Tronitor(config["tronitor"]["path"]) if config.get("tronitor") else None
 
-        def notify(self, secrets):
+        def notify(self, secrets, config=None):
             return Notify(
                 discord_url=secrets.get("DISCORD_WEBHOOK_URL"),
                 ping_url=secrets.get("HC_PING_URL"),
                 ntfy_url=secrets.get("NTFY_URL"),
                 ntfy_token=secrets.get("NTFY_TOKEN"),
+                unraid=((config or {}).get("notify") or {}).get("unraid", False),
             )
 
         def take_lock(self, path):
@@ -2753,29 +3475,53 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
         def exists(self, path):
             return os.path.exists(path)
 
-        def run_restic(self, secrets, args):
+        def snapshot(self, config):
+            """None without a snapshot block in the config."""
+            snapshot = config.get("snapshot")
+            return Btrfs(snapshot["filesystem"], snapshot["name"]) if snapshot else None
+
+        def run_restic(self, secrets, args, path=RESTIC):
             """Run restic interactively with the secrets file, for init, snapshots and restores."""
             env = restic_env(secrets)
             if "RESTIC_PROGRESS_FPS" not in os.environ:
                 env.pop("RESTIC_PROGRESS_FPS", None)  # a person is watching: normal progress
-            return subprocess.run(["restic"] + list(args), env=env).returncode
+            return subprocess.run([path] + list(args), env=env).returncode
+
+
+    # The signals that end a run through the finally blocks: SIGTERM from systemd
+    # or a shutdown, SIGHUP from a dropped SSH session or a closed terminal.
+    STOP_SIGNALS = ("SIGTERM", "SIGHUP")
 
 
     def _terminate(signum, frame):
-        """SIGTERM from systemd: exit through the finally blocks, which start the stack again."""
-        raise SystemExit(143)
+        """A stop signal: exit through the finally blocks, which start the stack again.
+
+        The exit code is 128 + the signal number, as a shell reports it: 143 for
+        SIGTERM, 129 for SIGHUP.
+        """
+        raise SystemExit(128 + int(signum))
+
+
+    def _signal_name(code):
+        """The name of the stop signal behind an exit code from _terminate (SIGHUP is 1, SIGTERM 15 on Linux)."""
+        return {129: "SIGHUP"}.get(code, "SIGTERM")
 
 
     def dry_run(stacks, settings, docker, exists):
         """Print what a run would do. Return 0, or 1 if a name is unknown or a stack cannot be read."""
         code = 0
         present = docker.projects()
-        excluded = [name for name in present if name in (settings.get("exclude") or [])] if stacks is None else []
-        names = [name for name in present if name not in excluded] if stacks is None else [name for name in stacks if name in present]
-        unknown = [] if stacks is None else sorted(set(stacks) - set(present))
+        names, extra_names, unknown, excluded = _select_units(stacks, settings, present)
+        extras = settings.get("extra") or {}
         ordered = order_stacks(names, settings.get("last") or [])
-        print(f"Order: {', '.join(ordered) or '-'}")
-        for note in config_name_notes(settings, present):
+        snapshot = settings.get("snapshot")
+        # Only for the paths: the dry run runs no btrfs command.
+        btrfs = Btrfs(snapshot["filesystem"], snapshot["name"], runner=None) if snapshot else None
+        print(f"Order: {', '.join(ordered + extra_names) or '-'}")
+        if btrfs is not None:
+            print(f"Snapshot: {btrfs.path}")
+        notes = config_name_notes(settings, present + list(extras) if present else [])
+        for note in notes + group_notes(settings, docker):
             print(f"Note: {note}")
         if excluded:
             print(f"Excluded: {', '.join(excluded)}")
@@ -2789,12 +3535,52 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
                 continue
             paths, skipped = select_paths(containers, settings.get("data_roots") or ["/home"])
             present_paths, missing = existing_paths(paths, exists=exists)
-            print(f"  running: {', '.join(running_services(containers)) or '-'}")
+            print(f"  running: {', '.join(_running_for(settings)(containers)) or '-'}")
             print(f"  paths: {', '.join(present_paths) or '-'}")
+            empty = _nothing_to_back_up(paths, present_paths) if settings.get("mode") == "containers" else None
+            if empty:
+                print(f"  error: {empty}")
+                code = 1
+            if btrfs is not None:
+                try:
+                    print(f"  snapshot paths: {', '.join([btrfs.inside(p) for p in present_paths]) or '-'}")
+                except StepError as error:
+                    print(f"  error: {error}")
+                    code = 1
             print(f"  missing: {', '.join(missing) or '-'}")
+            cleanup = (settings.get("cleanup") or {}).get(name, [])
+            problem = _cleanup_problem(name, cleanup, present_paths)
+            if problem:
+                print(f"  error: {problem}")
+                code = 1
+            elif cleanup:
+                count, size = 0, 0
+                for entry in cleanup:
+                    removed, freed, notes = clean_old(entry["path"], entry["older_than_days"], dry=True)
+                    count, size = count + removed, size + freed
+                    for note in notes:
+                        print(f"  note: {note}")
+                print(f"  cleanup: {count} {'entry' if count == 1 else 'entries'}, {human_size(size)}")
             print(f"  skipped: {', '.join(skipped) or '-'}")
             monitors = ((settings.get("tronitor") or {}).get("monitors") or {}).get(name, [])
             print(f"  monitors: {', '.join(monitors) or '-'}")
+        for name in extra_names:
+            print(f"{name} (extra)")
+            if name in present:
+                print(f"  error: {name} is also a container")
+                code = 1
+                continue
+            present_paths, missing = existing_paths(list(extras[name]), exists=exists)
+            print(f"  paths: {', '.join(present_paths) or '-'}")
+            print(f"  missing: {', '.join(missing) or '-'}")
+        if settings.get("mode") == "containers" and stacks is None:
+            try:
+                unused = unused_folders(
+                    settings.get("data_roots") or [], docker.all_containers(), paths_of_extras(settings)
+                )
+                print(f"Unused: {', '.join(unused) or '-'}")
+            except StepError as error:
+                print(f"Unused: could not list: {error}")
         if unknown:
             print(f"Unknown stacks: {', '.join(unknown)}")
             code = 1
@@ -2804,7 +3590,10 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
     def _parser():
         parser = argparse.ArgumentParser(
             prog="backup_stacks.py",
-            description="Back up the Compose stacks of one server with restic, one stopped stack at a time.",
+            description=(
+                "Back up the Compose stacks or Unraid containers of one server with restic, "
+                "one stopped stack at a time."
+            ),
         )
         parser.add_argument("server", nargs="?", metavar="NAME", help="the config /etc/backup-stacks/NAME.json")
         parser.add_argument("--config", metavar="PATH", help="a config file elsewhere, instead of NAME")
@@ -2823,6 +3612,13 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
             help="run restic ARGS with the secrets file, for example: --restic snapshots",
         )
         return parser
+
+
+    def _with_cache_dir(secrets, config):
+        """The secrets plus RESTIC_CACHE_DIR when the config sets cache_dir (the config wins)."""
+        if not config.get("cache_dir"):
+            return secrets
+        return dict(secrets, RESTIC_CACHE_DIR=config["cache_dir"])
 
 
     def _config_path(args, parts):
@@ -2851,7 +3647,12 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
         except SystemExit as stop:
             return stop.code if isinstance(stop.code, int) else 2
         parts = parts or RealParts()
-        signal.signal(signal.SIGTERM, _terminate)
+        # Root's umask on Unraid is 0000, which would make the manifests, the
+        # lock files and restic's cache world-writable.
+        os.umask(0o022)
+        for name in STOP_SIGNALS:
+            if hasattr(signal, name):  # Windows, where the tests also run, has no SIGHUP
+                signal.signal(getattr(signal, name), _terminate)
         try:
             name, path, names = _config_path(args, parts)
             if args.restic is not None:
@@ -2860,16 +3661,24 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
                 if not args.restic:
                     raise UsageError("give restic arguments after --restic, for example: --restic snapshots")
                 config = load_config(path, name)
-                return parts.run_restic(parts.secrets(config["secrets_file"]), args.restic)
+                return parts.run_restic(
+                    _with_cache_dir(parts.secrets(config["secrets_file"]), config),
+                    args.restic,
+                    config.get("restic_path", RESTIC),
+                )
             if args.all == bool(names):
                 raise UsageError("give --all or one or more stack names, not both")
-            bad = [stack for stack in names if not NAME.fullmatch(stack)]
+            bad = [stack for stack in names if not STACK_NAME.fullmatch(stack)]
             if bad:
                 raise UsageError(f"not a stack name: {bad[0]}")
             config = load_config(path, name)
+            if args.seed and config.get("snapshot"):
+                raise UsageError(
+                    "--seed cannot be combined with snapshot: a snapshot is consistent, so the first run is the first snapshot"
+                )
             stacks = None if args.all else names
             if args.dry_run:
-                return dry_run(stacks, config, parts.docker(), parts.exists)
+                return dry_run(stacks, config, parts.docker(config), parts.exists)
             secrets = parts.secrets(config["secrets_file"])
         except UsageError as error:
             sys.stderr.write(parser.format_usage())
@@ -2883,15 +3692,16 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
             stacks,
             seed=args.seed,
             settings=config,
-            docker=parts.docker(),
-            restic=parts.restic(secrets),
+            docker=parts.docker(config),
+            restic=parts.restic(_with_cache_dir(secrets, config), config.get("restic_path", RESTIC)),
             tronitor=parts.tronitor(config),
-            notify=parts.notify(secrets),
+            notify=parts.notify(secrets, config),
             manifest_dir=config["manifest_dir"],
             lock_path=config["lock_path"],
             take_lock=parts.take_lock,
             mount_ok=parts.mount_ok,
             exists=parts.exists,
+            snapshot=parts.snapshot(config),
         )
         print(format_report(report))
         return code

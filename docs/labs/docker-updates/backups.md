@@ -18,7 +18,7 @@ The script does not depend on the rest of this guide. It finds stacks by the Com
 1. It takes a run lock, so only one run works at a time.
 2. If you name a backup share, it makes sure that the share is mounted and writable. If not, it stops no stack and reports the failure.
 3. For each stack, in alphabetical order and then the stacks you name as last:
-    - It stops the services that run, with 120 seconds for a database to shut down.
+    - It stops the services that run, with 120 seconds for a database to shut down. A container with a longer `stop_grace_period` gets that time instead, because the stop command of the script overrides it.
     - It runs `restic backup` on every folder that the stack mounts inside your data roots, plus its named volumes and a manifest file.
     - It starts the services again. A start that fails is tried 3 times, and then with `docker start`.
 4. It deletes old snapshots by your retention rule, for example 4 weekly snapshots of each stack, and runs `restic check`.
@@ -136,8 +136,14 @@ Do these steps on each server, in a root shell. The examples use `server-a`, wit
 | `hooks` | none | Commands before and after the run and each stack (see below). |
 | `secrets_file` | `<name>.env` next to the configuration file | |
 | `manifest_dir`, `lock_path` | `/var/lib/backup-stacks/manifests`, `/run/backup-stacks.lock` | |
+| `restic_path` | `restic` | The restic command, for a restic that is not on the `PATH`. |
+| `exclude_paths` | `[]` | Absolute paths that restic leaves out of every backup, for example a download folder inside an appdata folder. |
+| `cache_dir` | restic's own | The cache folder of restic. Set it on a server whose home folder is in RAM, such as Unraid. |
+| `notify` | off | `{"unraid": true}` also sends the report as a notification of Unraid. |
 
 A name in `last`, `exclude` or `tronitor.monitors` that matches no stack is a note in the report and in the dry run.
+
+An Unraid server can use the mode `containers`. A unit is then one container, or a group of containers, and not a Compose project. That mode adds the keys `groups`, `snapshot` for a btrfs snapshot, `extra` for paths such as the flash drive, and `cleanup`. The docstring of [backup_stacks.py](scripts.md#backup_stackspy) explains each of them.
 
 ### Monitoring with Tronitor
 
