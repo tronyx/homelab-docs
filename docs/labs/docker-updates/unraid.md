@@ -5,7 +5,7 @@ description: Add an Unraid server to the setup, with anchors in the stack files,
 
 # Unraid servers
 
-An Unraid server can join the same loop as the other servers. Renovate opens the pull requests, and a merge deploys the changed stacks. In November 2026, I moved one Unraid server with two containers into this setup. This page explains what is different on Unraid, and how the move went.
+An Unraid server can join the same loop as the other servers. Renovate opens the pull requests, and a merge deploys the changed stacks. In November 2026, I moved both of my Unraid servers into this setup. The first one had two containers. The second one had 27 containers in eight stacks, and it moved one stack at a time. This page explains what is different on Unraid, and how the moves went. The examples use the small server. [A server with many stacks](#a-server-with-many-stacks) adds what the large one needed.
 
 The examples call the Unraid server `server-c`. `<appdata>` is a folder on the array or on a pool of `server-c`, so that its files stay after a restart. Replace both with your own values.
 
@@ -20,7 +20,7 @@ The examples call the Unraid server `server-c`. `<appdata>` is a folder on the a
 | Clones of the repository | The server's clone and Komodo's clone | Komodo's clone only |
 | Periphery connects to Core | Through the restricted route (`server-b`) | Directly on the LAN |
 
-The server has no clone of its own, so it needs no deploy key. `check_images.py` needs Python. My Unraid server has no Python, so that script does not run there, and the server has no stack map. The other steps on this page use the User Scripts plugin of Unraid, and bash, `curl` and Docker on the server.
+The server has no clone of its own, so it needs no deploy key. `check_images.py` needs Python. The Unraid server of the examples has no Python, so that script does not run there, and the server has no stack map. The other steps on this page use the User Scripts plugin of Unraid, and bash, `curl` and Docker on the server.
 
 ## The stack files
 
@@ -73,7 +73,7 @@ Unraid sets the variables `HOST_OS`, `HOST_HOSTNAME` and `HOST_CONTAINERNAME` wh
 
 ## The restart policy
 
-In my lab, no container on the Unraid server starts by itself after a restart of the server. I start each one by hand. So the app containers have `restart: "no"`.
+In my lab, no container on an Unraid server starts by itself after a restart of the server. I start the stacks in Komodo. So the app containers have `restart: "no"`.
 
 Periphery is the exception, with `restart: unless-stopped`. It is the only container on the server that starts by itself. It starts no other container, and you then start each stack in Komodo.
 
@@ -306,6 +306,75 @@ Create the Procedure `deploy-changed-server-c` only after the first Deploy of ea
 2. Click Save. The header of the Procedure must show `1 STAGE`. A Procedure saved with `0 STAGES` runs without an error but deploys nothing (see [Lessons learned](lessons.md#a-procedure-with-no-stage-deploys-nothing)).
 3. Turn on its webhook, and add one more Forgejo webhook as in [Create the webhooks in Forgejo](webhooks.md#create-the-webhooks-in-forgejo).
 4. Push a commit that changes only a comment in the stack file. The Stack must then show `deployed: <commit>`, and no container restarts.
+
+## A server with many stacks
+
+My second Unraid server had 27 containers. It needed some more steps.
+
+### Move one stack at a time
+
+Move one stack, check it, and then move the next one. Each stack keeps the container names, the binds, the networks and the digests that ran before its move, so no move changes a version. A backup tool that finds each container by its name keeps working while the stacks move, because the names stay the same.
+
+Do the steps of [Move the containers](#move-the-containers) for each stack. Create the Procedure after the first Deploy of the first stack. Then add each new Stack to the pattern of the Procedure after its first Deploy.
+
+!!! warning "Add each Stack to the Procedure"
+    The Procedure deploys only the Stacks in its pattern. If you forget one, a merge changes its stack file, and its containers keep the old image. After you add a Stack, push a change to it, and make sure that the run log of the Procedure names it.
+
+### Disks of Unassigned Devices
+
+The Unassigned Devices plugin mounts disks under `/mnt/disks`. A bind to such a disk needs the option `slave`. Without it, a container does not see the disk when Unassigned Devices mounts it again while the container runs. The plugin Fix Common Problems warns about each such bind at each scan.
+
+Give each bind under `/mnt/disks` the option `rw,slave`, or `ro,slave` for a bind that is read-only:
+
+```yaml
+    volumes:
+      - /mnt/disks/<disk>/appdata/radarr/config:/config:rw,slave
+      - /mnt/user/data:/data
+```
+
+Binds under `/mnt/user` are not on Unassigned Devices, and they need no option. A test in my repository makes sure that each bind under `/mnt/disks` has `slave`.
+
+### Job containers
+
+Some containers are jobs, not services. A job runs, does its work and stops. Kometa is an example. Give each job service the profile `jobs`:
+
+```yaml
+  kometa:
+    <<: *base_defaults
+    container_name: kometa
+    image: kometateam/kometa:<tag>@sha256:<digest>
+    profiles: ["jobs"]
+```
+
+Do not make a Komodo Stack for a stack that holds only jobs. A Deploy runs `docker compose up -d`, and with only services that have a profile, that command fails with `no service selected`. Instead, a User Script runs each job with `docker compose run --rm`, from the stack file in the clone of Komodo:
+
+```bash
+docker compose -f <appdata>/komodo/periphery/repos/<your-repo>-server-c/server-c/jobs/docker-compose.yml run --rm -T --name kometa kometa
+```
+
+`--rm` removes the container after its run, so the jobs are not in the Docker tab between their runs. A container check must not report them as stopped.
+
+No Deploy pulls the repository for a stack that is not a Komodo Stack. So add a second execution to the Procedure of the server: Pull Repo on `<your-repo>-server-c`. Then the clone has the new stack file after each push.
+
+### Volumes that the image declares
+
+An image can declare a folder as a volume. If the stack file has no bind for that folder, Docker keeps it in an anonymous volume. A new container gets a new, empty volume, and a backup of the appdata folders does not cover it. Find these folders before the move:
+
+```bash
+docker image inspect --format '{{json .Config.Volumes}}' <image>
+```
+
+Give each of them a bind to a folder in `<appdata>`. Before the new container starts, copy the files of the old volume into the new folder.
+
+### Copy out of a container
+
+`docker cp` can put a folder one level too deep. On my server, `docker cp <container>:/dir <dest>` made `<dest>/dir` when `<dest>` did not exist yet. Copy the contents instead, with `/.` at the end of the source:
+
+```bash
+docker cp <container>:/opt/app/config/. <appdata>/app/config
+```
+
+Then list the folder, and make sure that the files are where the bind expects them.
 
 ## After a restart of the server
 

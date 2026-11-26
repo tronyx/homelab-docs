@@ -44,7 +44,7 @@ Komodo manages the stacks on Suladan.
 
 ## Morgoth
 
-Morgoth does not use Komodo yet. It moves to Docker Compose and Komodo later, like Gothmog.
+Since November 2026, Komodo manages the stacks on Morgoth, as on Gothmog. Morgoth moved one stack at a time, from November 15 to November 26. After a restart of Morgoth, only Komodo Periphery starts by itself, and I start the stacks in Komodo. [Unraid servers](../docker-updates/unraid.md) explains the setup.
 
 | Application | Containers |
 | --- | --- |
@@ -56,6 +56,7 @@ Morgoth does not use Komodo yet. It moves to Docker Compose and Komodo later, li
 | InfluxDB 3 | `influxdb3` |
 | Intel GPU Telegraf | `intel-gpu-telegraf` |
 | Kometa | `kometa` |
+| Komodo Periphery | `komodo-periphery` |
 | Lidarr | `lidarr` |
 | Notifiarr | `Notifiarr` |
 | Plex | `plex` |
@@ -74,10 +75,11 @@ Morgoth does not use Komodo yet. It moves to Docker Compose and Komodo later, li
 | Sonarr Anime | `sonarr-anime` |
 | Telegraf | `telegraf` |
 | Unpackerr | `unpackerr` |
+| yq | `yq` |
 
 InfluxDB 3, Grafana and the two Telegraf containers are the metrics stack. See [Monitoring](monitoring.md).
 
-Three of these containers are jobs, not services. A script in the Unraid User Scripts plugin starts Kometa and Romaji Renamer as one stack on a cron schedule. I run ImageMaid by hand when it is necessary.
+Four of these containers are jobs, not services: Romaji Renamer, yq, Kometa and ImageMaid. They are in a stack of their own, and each container exists only while it runs. A script in the Unraid User Scripts plugin runs Romaji Renamer, yq and Kometa in that order, three times a day. I run ImageMaid by hand when it is necessary.
 
 ## Gothmog
 

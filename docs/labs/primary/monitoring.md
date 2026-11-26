@@ -44,15 +44,16 @@ The Cloud Server is outside the house. Its Telegraf sends through the reverse pr
 
 ## The versions
 
-These are the versions on November 14, 2026.
+These are the versions on November 26, 2026. Renovate updates the containers, so their versions change more often than the packages.
 
 | Program | Version | Where |
 | --- | --- | --- |
-| InfluxDB 3 Enterprise | 3.12.2 | A container on Morgoth, from the image `influxdb:3.12.2-enterprise` |
-| Telegraf | 1.40.3 | Containers on Morgoth and Gothmog from the image `telegraf:1.40.3-alpine`, a package on Suladan and on the Cloud Server, a Windows service on Zog, and the release archive on the ReadyNAS |
+| InfluxDB 3 Enterprise | 3.12.3 | A container on Morgoth, from the image `influxdb:3.12.3-enterprise` |
+| Telegraf | 1.40.4 | Containers on Morgoth and Gothmog, from the image `telegraf:1.40.4-alpine` |
+| Telegraf | 1.40.3 | A package on Suladan and on the Cloud Server, a Windows service on Zog, and the release archive on the ReadyNAS |
 | Telegraf | 1.21.4 | The package of Ubuntu on the PiHole |
-| Grafana | 13.3.1 | A container on Morgoth |
-| UnPoller | 5.9.5 | A container on Suladan |
+| Grafana | 13.3.2 | A container on Morgoth |
+| UnPoller | 5.10.2 | A container on Suladan |
 | Pi-hole | 6 | Both Pi-holes |
 
 InfluxDB 3 Enterprise runs with the free licence for hobby use at home. This licence permits two CPU cores and does not end. The container is fixed to two cores for this reason.

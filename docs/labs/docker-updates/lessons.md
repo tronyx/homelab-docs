@@ -40,6 +40,10 @@ The first Komodo Deploy of a stack that you started by hand can recreate every c
 
 A pull or a registry lookup fails with `429 Too Many Requests`. Docker Hub limits anonymous requests for each public IP address, and all hosts behind one router share it. Log in with a read-only Docker Hub token on the host, and add the same account as a registry in Komodo. Then wait, or use another host for lookups.
 
+### An anonymous volume loses its data
+
+An image can declare a folder as a volume. Without a bind for it, Docker keeps the folder in an anonymous volume. A new container gets a new, empty volume, and no backup of the appdata folders covers the old one. Give each such folder a bind, as in [Volumes that the image declares](unraid.md#volumes-that-the-image-declares).
+
 ### An application keeps its data inside the container
 
 A new container of an application starts without its settings and its history. The old container mounted a folder at a path that the image does not use. So the application wrote its data inside the container, and each new container started empty. In my lab, Scrutiny had only the bind of an old template (`/config`), but the image keeps its data under `/opt/scrutiny`.
@@ -63,6 +67,14 @@ A Deploy fails because Compose cannot find an env file that exists on the host. 
 ### Critical stacks cannot deploy themselves
 
 The Deploy of the proxy or of Forgejo fails at the Git pull while that stack is down, because the pull goes through them. Start them with a direct `docker compose -p <stack> up -d` from Komodo's clone, then Deploy, as in [Critical stacks and recovery](critical-stacks.md).
+
+### A stack of jobs does not deploy
+
+A Deploy runs `docker compose up -d`. If each service of the stack has a profile, Compose stops with `no service selected`. Run the jobs with `docker compose run --rm` from a script instead, and keep that stack out of Komodo, as in [Job containers](unraid.md#job-containers).
+
+### A merge does not deploy a stack
+
+The Procedure deploys only the Stacks in its pattern. A Stack that is missing from the pattern keeps its old containers after a merge, and the run reports no error. After you add a Stack, check the run log of the Procedure for it.
 
 ### A Procedure with no stage deploys nothing
 
@@ -155,6 +167,18 @@ Unraid keeps `/etc`, `/home` and `/root` in RAM. So the folders of Periphery can
 ### The newest Compose at each start
 
 A User Script that downloads the newest Compose at each start of the array takes each new release without a review. It compares no checksum. If the download fails, it can save an error page as the program. Install a pinned plugin with a checksum instead, as in [Unraid servers](unraid.md#docker-compose-on-the-host).
+
+### A container misses a disk that mounts again
+
+The Unassigned Devices plugin mounts disks under `/mnt/disks`. A bind to such a disk without the option `slave` does not see the disk when the plugin mounts it again. Fix Common Problems warns about each such bind. Add `rw,slave` or `ro,slave` to each bind under `/mnt/disks`, as in [Disks of Unassigned Devices](unraid.md#disks-of-unassigned-devices).
+
+### New folders are open to everyone
+
+The umask of root on Unraid is 0000. So a folder that a root shell or a root script makes has mode 777, and every user can change its entries. On my server, a backup tool made such folders before it set its own umask. Set `umask 022` at the start of a script, and look for folders with mode 777 after a change: `find <appdata>/tools -type d -perm -0002`.
+
+### docker cp puts a folder one level down
+
+With `docker cp <container>:/dir <dest>`, and a `<dest>` that does not exist, Docker 29.5.3 made `<dest>/dir`. Copy the contents with `/.` at the end of the source, as in [Copy out of a container](unraid.md#copy-out-of-a-container).
 
 ### An exported appdata share opens every container
 
