@@ -802,7 +802,7 @@ Compares the image of each container on a server with the image in its stack fil
         """Yield (stack, service, container_name, image) from one compose file.
 
         It reads by line and indentation: services at two spaces, their keys at
-        four. Commented-out lines are ignored. The stack is the name of the
+        four. Commented-out lines are ignored at any indentation. The stack is the name of the
         folder that holds the file.
         """
         with open(path, encoding="utf-8") as f:
@@ -812,6 +812,9 @@ Compares the image of each container on a server with the image in its stack fil
         current = None
         found = {}
         for line in lines:
+            # First, so that a "#" in column 0 does not look like a new top-level key.
+            if re.match(r"^\s*#", line):
+                continue
             if re.match(r"^services:\s*$", line):
                 in_services = True
                 continue
@@ -819,7 +822,7 @@ Compares the image of each container on a server with the image in its stack fil
                 in_services = False
                 current = None
                 continue
-            if not in_services or re.match(r"^\s*#", line):
+            if not in_services:
                 continue
             name = re.match(r"^  ([A-Za-z0-9_.-]+):\s*$", line)
             if name:
