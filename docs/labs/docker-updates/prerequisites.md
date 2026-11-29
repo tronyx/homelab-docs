@@ -27,7 +27,7 @@ I built and tested this setup with these versions. Newer versions are likely to 
 | Komodo | 2.3.4 |
 | Forgejo | 17.0 |
 | Forgejo runner | 13.2 |
-| Renovate | 44.221 |
+| Renovate | 45.4 |
 | Python on the servers | 3.9 or later |
 
 ## The tools on each server

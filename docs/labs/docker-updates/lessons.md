@@ -50,6 +50,16 @@ A new container of an application starts without its settings and its history. T
 
 Compare the mounts of the container with the data folders of the application. Before you remove the container, stop it, and copy the data out with `docker cp`. Then bind those folders in the stack file. The copy can need more disk space than `du` inside the container shows. In my move, 19 MB in the container became 147 MB on the disk, most likely because of sparse files.
 
+An image can also declare no volumes at all. The official Netdata image keeps its metrics database in `/var/cache/netdata` and the identity of the agent in `/var/lib/netdata`, but declares neither of them. Without a bind for each, every image update starts Netdata with no history.
+
+### The latest tag can be a nightly build
+
+On some images, `latest` is not the newest release. On the official Netdata image, `latest` and `edge` are the nightly build, and the container showed a version such as `v2.13.0-158-nightly`. The tag `stable` and the version tags such as `v2.13.0` are the releases. Read the tag list of an image before you choose `latest`. A full version tag also lets its patch updates [merge by themselves](renovate.md#patch-updates-merge-by-themselves).
+
+### A monitoring agent tries default database logins
+
+Netdata finds the database containers on the host by itself, and it tries to log in to each one with a default user and password, such as `netdata:postgres`. Each failed try is an error in the log of Netdata and a failed password login in the log of the database. If you do not want database charts, turn off those modules in `go.d.conf`, for example `postgres: no`, `redis: no` and `mongodb: no` under `modules:`. Start from a copy of the stock file, `/usr/lib/netdata/conf.d/go.d.conf` in the container. After that, Netdata logs one warning `discovered collector proposal quarantined` for each database at each start, which is expected. The official image also needs an empty folder `scripts.d` in the configuration folder. Without it, Netdata logs an error every minute.
+
 ## Komodo
 
 ### A secret disappears after a #
@@ -119,6 +129,10 @@ Turning off minor updates for MariaDB and Mongo can also hide their patch update
 ### A release-age wait holds an update for good
 
 `minimumReleaseAge` makes Renovate wait until a release is old enough. Renovate reads the age from the release date, and it gets the date of a Docker image only from the tag list of Docker Hub. Docker Hub gives Renovate only the first 10 pages of 100 tags, even with a Docker Hub token in a host rule. So an image with more than 1,000 tags, such as `renovate/renovate`, gets no date, and neither does an image from `ghcr.io`. With the default `minimumReleaseAgeBehaviour`, `timestamp-required`, Renovate marks each such update as pending and never opens its pull request. Set `"minimumReleaseAgeBehaviour": "timestamp-optional"` in the same rule, so that an update without a date goes ahead.
+
+### A merge schedule does nothing with Forgejo's automerge
+
+By default, Renovate hands the merge of an automerge pull request to Forgejo when it opens the pull request (`platformAutomerge`). Forgejo then merges at once, and `automergeSchedule` has no effect. To merge only at the times of `automergeSchedule`, set `"platformAutomerge": false` in the same rule. Renovate then merges the pull request in one of its own runs inside the schedule, one pull request per run.
 
 ### Bitnami tags are gone
 
