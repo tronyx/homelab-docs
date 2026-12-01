@@ -20,6 +20,7 @@ Komodo manages the stacks on Suladan.
 | Cloudflare DDNS | `cfddns` |
 | Dashbrr | `dashbrr`, `dashbrr-postgres`, `dashbrr-redis` |
 | Dozzle | `dozzle` |
+| GeoMetrikks | `geometrikks`, `geometrikks-timescaledb` |
 | Home Assistant | `homeassistant` |
 | Homebridge | `homebridge` |
 | Komodo Core | `komodo-core`, `komodo-mongo` |

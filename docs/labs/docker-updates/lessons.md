@@ -60,6 +60,14 @@ On some images, `latest` is not the newest release. On the official Netdata imag
 
 Netdata finds the database containers on the host by itself, and it tries to log in to each one with a default user and password, such as `netdata:postgres`. Each failed try is an error in the log of Netdata and a failed password login in the log of the database. If you do not want database charts, turn off those modules in `go.d.conf`, for example `postgres: no`, `redis: no` and `mongodb: no` under `modules:`. Start from a copy of the stock file, `/usr/lib/netdata/conf.d/go.d.conf` in the container. After that, Netdata logs one warning `discovered collector proposal quarantined` for each database at each start, which is expected. The official image also needs an empty folder `scripts.d` in the configuration folder. Without it, Netdata logs an error every minute.
 
+### MaxMind needs the numeric account ID
+
+An application that downloads GeoLite2 itself, such as GeoMetrikks, needs two values from MaxMind: the license key and the account ID. The account ID is a number of about 7 digits on the account page at maxmind.com. It is not the login name or the e-mail address. With a wrong ID, GeoMetrikks logged no download at all. It only said that it ran in geo-degraded mode, and it recorded no traffic. A container such as SWAG with the `swag-maxmind` mod needs only the key, so a key that works there says nothing about the ID.
+
+### A container reads its env file only when it is created
+
+Docker reads the files in `env_file` when it creates the container. A restart keeps the old values. After you change an env file, recreate the container, for example with `docker compose up -d --force-recreate --no-deps <service>` in the folder of the stack.
+
 ## Komodo
 
 ### A secret disappears after a #
