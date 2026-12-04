@@ -145,6 +145,24 @@ A new version comes only when you put it into the tools folder. Do these steps o
 
 Keep this version close to the version inside Periphery (see [Lessons learned](lessons.md#a-compose-version-gap-recreates-containers)).
 
+### Update the plugin with a script
+
+After the first install, `tools/update_compose.sh` ([Scripts](scripts.md#the-unraid-scripts)) does steps 2 to 8 for you. Add it as the User Script `Update_Compose`, with the schedule "Schedule Disabled", and replace `<appdata>` in its text with your folder. When `Check_Compose` reports a new release:
+
+1. Edit the script, and set the line `VERSION=""` near the top to the version, for example `VERSION="5.8.2"`. Or keep `VERSION=""` for the newest release. Save it.
+2. Click Run Script. The output shows the download and its checksum, the old and the new version, and the Compose version inside Periphery.
+3. Set the line back to `VERSION=""`, and save the script.
+
+What the script does:
+
+- It downloads the plugin and the `.sha256` file of the release from GitHub, and stops if the checksums differ.
+- It keeps the old plugin and its checksum file as `docker-compose.previous` and `docker-compose.sha256.previous`.
+- It writes the new files into the tools folder, so `Install_Compose` installs the same version at each start of the array, and it installs the plugin.
+- It changes nothing if the version is already installed, the text is not a version such as `5.8.2`, the download fails or the checksums differ.
+- `VERSION="previous"` swaps the plugin with the `.previous` files, with no download. A second run goes forward again.
+
+The exit code 0 means installed or nothing to do. 1 means that a download, a checksum or the install failed. 2 means that the version is not valid, no tools folder holds the plugin, or there are no `.previous` files.
+
 ## A weekly message about new versions
 
 The plugin never updates by itself. `tools/check_compose.sh` ([Scripts](scripts.md#the-unraid-scripts)) tells you in Discord when a newer release is out. It runs as the User Script `Check_Compose` on a custom schedule, for example `0 9 * * 1` (each Monday at 09:00).

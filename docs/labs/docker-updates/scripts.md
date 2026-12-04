@@ -3716,7 +3716,7 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
 
 ## The Unraid scripts
 
-These two scripts are for an Unraid server, as [Unraid servers](unraid.md) describes. Each one runs as a User Script. They need bash, and `check_compose.sh` also needs `curl`. Replace `<appdata>` in `install_compose.sh` with your own folder.
+These three scripts are for an Unraid server, as [Unraid servers](unraid.md) describes. Each one runs as a User Script. They need bash, and `check_compose.sh` and `update_compose.sh` also need `curl`. Replace `<appdata>` in `install_compose.sh` and `update_compose.sh` with your own folder.
 
 Installs the pinned Compose plugin from the tools folder of the server at each start of the array.
 
@@ -3917,6 +3917,194 @@ Sends a Discord message while Compose has a newer release than the one installed
       fi
       echo "check_compose: the message was not sent. Installed: ${installed:-none}, newest: $newest." >&2
       return 1
+    }
+
+    main "$@"
+    ```
+
+Downloads, checks and installs a release of the Compose plugin, from the version in the variable `VERSION` at the top. `VERSION="previous"` goes back to the plugin of the last update.
+
+??? example "tools/update_compose.sh"
+
+    ```bash
+    #!/bin/bash
+    # update_compose.sh: put a new version of the pinned Docker Compose plugin into the tools folder of
+    # an Unraid server, and install it.
+    #
+    # For the Unraid servers, as the User Script Update_Compose that you run by hand. Set VERSION below,
+    # then click Run Script. In a shell, the version can also be the first argument:
+    #
+    #   VERSION="5.8.2"      install this release of docker/compose
+    #   VERSION=""           install the newest release, the one that check_compose.sh reports
+    #   VERSION="previous"   go back to the plugin of the last update, with no download
+    #
+    # The tools folder is the first folder of TOOL_DIRS that holds the plugin:
+    #
+    #   <appdata>/tools/compose
+    #
+    # What a run does:
+    #
+    #   1. It downloads docker-compose-linux-x86_64 of the release and its .sha256 file from GitHub, to
+    #      a temporary folder. It stops if the download fails or the checksums differ.
+    #   2. It keeps the plugin and its checksum file of the tools folder as docker-compose.previous and
+    #      docker-compose.sha256.previous.
+    #   3. It writes the new plugin and its checksum file into the tools folder, so install_compose.sh
+    #      installs the same version at each start of the array.
+    #   4. It installs the plugin, and shows the new version and the Compose version inside Periphery.
+    #
+    # It changes nothing if the version is already installed, or if a step before 2 fails. An older
+    # version than the installed one is allowed, with a note. "previous" swaps the plugin and the
+    # .previous files, so a second run of "previous" goes forward again.
+    #
+    # Exit code 0: installed, or nothing to do. 1: a download, a checksum or the install failed.
+    # 2: the version is not valid, there is no tools folder, or there are no .previous files.
+
+    VERSION=""
+
+    VERSION="${1:-$VERSION}"
+    TOOL_DIRS="${COMPOSE_TOOL_DIRS:-<appdata>/tools/compose}"
+    PLUGIN_DIR="${COMPOSE_PLUGIN_DIR:-/usr/local/lib/docker/cli-plugins}"
+    DOWNLOAD_DIR="${COMPOSE_DOWNLOAD_DIR:-/tmp}"
+    RELEASES="https://api.github.com/repos/docker/compose/releases"
+    DOWNLOAD="https://github.com/docker/compose/releases/download"
+    ASSET="docker-compose-linux-x86_64"
+
+    say() { echo "update_compose: $*"; }
+    fail() { echo "update_compose: $*" >&2; }
+
+    # find_dir: print the first folder of TOOL_DIRS that has the plugin.
+    find_dir() {
+      local dir
+      for dir in $TOOL_DIRS; do
+        if [ -f "$dir/docker-compose" ]; then
+          printf '%s' "$dir"
+          return 0
+        fi
+      done
+      return 1
+    }
+
+    # installed_version: the version of `docker compose`, without a "v", or nothing.
+    installed_version() {
+      local v
+      v=$(docker compose version --short 2>/dev/null) || return 0
+      printf '%s' "${v#v}"
+    }
+
+    # first_word FILE: the first word of the first line, in lowercase.
+    first_word() {
+      local word
+      read -r word _ < "$1" || [ -n "$word" ]
+      printf '%s' "${word,,}"
+    }
+
+    # install_plugin FILE: copy beside the target, then rename, so a failed copy never leaves half a plugin.
+    install_plugin() {
+      mkdir -p "$PLUGIN_DIR" &&
+        install -m 755 "$1" "$PLUGIN_DIR/.docker-compose.new" &&
+        mv -f "$PLUGIN_DIR/.docker-compose.new" "$PLUGIN_DIR/docker-compose"
+    }
+
+    # report WANTED: show the result, and fail if `docker compose` does not run the wanted version.
+    report() {
+      local now periphery
+      now=$(installed_version)
+      periphery=$(docker exec komodo-periphery docker compose version --short 2>/dev/null)
+      say "now: $(docker compose version 2>&1 | head -n 1)"
+      say "Compose inside Periphery: ${periphery:-unknown}. Komodo deploys with that one."
+      if [ "$now" != "$1" ]; then
+        fail "docker compose shows '${now:-nothing}', not $1."
+        return 1
+      fi
+      return 0
+    }
+
+    # swap DIR NAME: exchange NAME and NAME.previous inside DIR.
+    swap() {
+      mv -f "$1/$2" "$1/.$2.swap" && mv -f "$1/$2.previous" "$1/$2" && mv -f "$1/.$2.swap" "$1/$2.previous"
+    }
+
+    go_back() {
+      local dir="$1" expected actual old
+      if [ ! -f "$dir/docker-compose.previous" ] || [ ! -f "$dir/docker-compose.sha256.previous" ]; then
+        fail "there are no .previous files in $dir. Nothing changed."
+        return 2
+      fi
+      expected=$(first_word "$dir/docker-compose.sha256.previous")
+      actual=$(sha256sum "$dir/docker-compose.previous" | cut -d' ' -f1)
+      if [ "$expected" != "$actual" ]; then
+        fail "the checksum of docker-compose.previous does not match docker-compose.sha256.previous. Nothing changed."
+        return 1
+      fi
+      old=$(installed_version)
+      swap "$dir" docker-compose && swap "$dir" docker-compose.sha256 || { fail "the swap in $dir failed."; return 1; }
+      install_plugin "$dir/docker-compose" || { fail "the install into $PLUGIN_DIR failed."; return 1; }
+      say "$dir: went back from ${old:-nothing} to the plugin of the last update. Run \"previous\" again to go forward."
+      report "$(installed_version)"
+    }
+
+    main() {
+      local dir version old expected actual
+      if ! dir=$(find_dir); then
+        fail "no tools folder with docker-compose in: $TOOL_DIRS. Nothing changed."
+        return 2
+      fi
+      if [ "$VERSION" = "previous" ]; then
+        go_back "$dir"
+        return
+      fi
+
+      version="${VERSION#v}"
+      if [ -z "$version" ]; then
+        version=$(curl -fsSL --max-time 30 -H "Accept: application/vnd.github+json" "$RELEASES/latest" |
+          sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1)
+        if [ -z "$version" ]; then
+          fail "GitHub did not name the newest release. Nothing changed."
+          return 1
+        fi
+        say "the newest release is $version."
+      fi
+      if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        fail "'$VERSION' is not a version such as 5.8.2, an empty text or \"previous\". Nothing changed."
+        return 2
+      fi
+
+      old=$(installed_version)
+      if [ "$old" = "$version" ]; then
+        say "$version is already installed. Nothing changed."
+        return 0
+      fi
+
+      # work is global, so the trap still knows it after main returns.
+      work=$(mktemp -d "$DOWNLOAD_DIR/update-compose.XXXXXX") || { fail "no temporary folder in $DOWNLOAD_DIR."; return 1; }
+      trap 'rm -rf "$work"' EXIT
+      if ! curl -fsSL --max-time 300 -o "$work/$ASSET" "$DOWNLOAD/v$version/$ASSET" ||
+         ! curl -fsSL --max-time 30 -o "$work/$ASSET.sha256" "$DOWNLOAD/v$version/$ASSET.sha256"; then
+        fail "the download of $version failed. Does the release exist? Nothing changed."
+        return 1
+      fi
+      expected=$(first_word "$work/$ASSET.sha256")
+      actual=$(sha256sum "$work/$ASSET" | cut -d' ' -f1)
+      if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+        fail "the checksum of the download does not match the .sha256 file of the release. Nothing changed."
+        return 1
+      fi
+      say "downloaded $version, checksum $actual."
+      if [ -n "$old" ] && [ "$(printf '%s\n%s\n' "$old" "$version" | sort -V | head -n 1)" = "$version" ]; then
+        say "note: $version is older than the installed $old."
+      fi
+
+      cp -p "$dir/docker-compose" "$dir/docker-compose.previous" &&
+        { [ ! -f "$dir/docker-compose.sha256" ] || cp -p "$dir/docker-compose.sha256" "$dir/docker-compose.sha256.previous"; } ||
+        { fail "could not keep the old plugin in $dir. Nothing changed."; return 1; }
+      install -m 755 "$work/$ASSET" "$dir/.docker-compose.new" && mv -f "$dir/.docker-compose.new" "$dir/docker-compose" &&
+        printf '%s  docker-compose\n' "$actual" > "$dir/.docker-compose.sha256.new" &&
+        chmod 644 "$dir/.docker-compose.sha256.new" && mv -f "$dir/.docker-compose.sha256.new" "$dir/docker-compose.sha256" ||
+        { fail "could not write the new plugin into $dir. Run with \"previous\" to restore the old one."; return 1; }
+      install_plugin "$dir/docker-compose" ||
+        { fail "the install into $PLUGIN_DIR failed. The tools folder has $version. Run Install_Compose again."; return 1; }
+      say "$dir: installed $version (was ${old:-nothing}). The old plugin is docker-compose.previous."
+      report "$version"
     }
 
     main "$@"
