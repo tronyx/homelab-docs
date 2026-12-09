@@ -30,10 +30,12 @@ Komodo manages the stacks on Suladan.
 | Netdata | `netdata` |
 | Netronome | `netronome`, `netronome-postgres` |
 | Organizr | `organizr` |
+| Organizr Rust | `org-rust`, `org-rust-postgres` |
 | Pi-hole Backup | `pihole-backup` |
 | qui | `qui` |
 | Reality Curber | `reality-curber` |
 | Reaper | `reaper` |
+| Rollcall | `rollcall`, `rollcall-postgres` |
 | SMTP Relay | `smtp_relay` |
 | Sonarr Checker | `sonarr-checker` |
 | Sonarr Checker Anime | `sonarr-checker-anime` |
