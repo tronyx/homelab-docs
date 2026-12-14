@@ -302,5 +302,7 @@ Komodo does not deploy itself. After you merge a `komodo` pull request:
     cd /root/<your-repo> && git pull && docker compose -f komodo/periphery-server-b/docker-compose.yml up -d
     ```
 
-4. On an Unraid server, copy the new Periphery file and start it, as in [Unraid servers](unraid.md#connect-server-c).
+4. On an Unraid server, run the User Script `Update_Periphery` ([Unraid servers](unraid.md#update-periphery-with-a-script)).
 5. In Komodo, every server must show the status OK.
+
+If `git pull` stops with `cannot lock ref`, see [Lessons learned](lessons.md#old-branch-names-block-git-pull).

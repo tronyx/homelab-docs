@@ -3716,7 +3716,7 @@ Backs up every Compose stack of a server with restic, one stopped stack at a tim
 
 ## The Unraid scripts
 
-These three scripts are for an Unraid server, as [Unraid servers](unraid.md) describes. Each one runs as a User Script. They need bash, and `check_compose.sh` and `update_compose.sh` also need `curl`. Replace `<appdata>` in `install_compose.sh` and `update_compose.sh` with your own folder.
+These four scripts are for an Unraid server, as [Unraid servers](unraid.md) describes. Each one runs as a User Script. They need bash, and `check_compose.sh` and `update_compose.sh` also need `curl`. `update_periphery.sh` needs `git` and `ssh`, which Unraid 7 includes. Replace `<appdata>` in `install_compose.sh`, `update_compose.sh` and `update_periphery.sh` with your own folder, and the address of your repository in `update_periphery.sh`.
 
 Installs the pinned Compose plugin from the tools folder of the server at each start of the array.
 
@@ -4110,6 +4110,178 @@ Downloads, checks and installs a release of the Compose plugin, from the version
     main "$@"
     ```
 
+Pulls a clone of the repository with a read-only deploy key, and starts Periphery again if the Periphery file of the host changed. `previous` goes back to the file of the last update.
+
+??? example "tools/update_periphery.sh"
+
+    ```bash
+    #!/bin/bash
+    # update_periphery.sh: start Komodo Periphery on an Unraid server again from the file in the repo.
+    #
+    # For the Unraid servers, as the User Script Update_Periphery that you run by hand after a merged
+    # update of komodo/periphery-<host>/docker-compose.yml. It does what this does on
+    # server-a and server-b: cd /root/<your-repo> && git pull && docker compose ... up -d.
+    #
+    #   update_periphery.sh            pull the repo, and start Periphery from the new file
+    #   update_periphery.sh previous   go back to the file of the last update, with no git
+    #
+    # The base folder is the first folder of BASE_DIRS that holds komodo/docker-compose.yml:
+    #
+    #   <appdata>
+    #
+    # In the base folder:
+    #
+    #   komodo/docker-compose.yml        the file that Periphery runs from
+    #   tools/<your-repo>                the clone of the repo. The first run makes it.
+    #   tools/git-ssh/id_ed25519         the private deploy key of this server, read-only in Forgejo,
+    #                                    root 600
+    #   tools/git-ssh/known_hosts        the host key of <forgejo-ssh-host>. No other key is accepted.
+    #
+    # Root's home folder on Unraid is in RAM, so git gets the key and the host key with GIT_SSH_COMMAND.
+    #
+    # What a run does:
+    #
+    #   1. It pulls the clone with --ff-only and --prune. It stops if the pull fails.
+    #   2. It compares komodo/periphery-<host>/docker-compose.yml of the clone with the running file.
+    #      If they are the same, it stops: nothing to do.
+    #   3. It keeps the running file as docker-compose.yml.previous and copies the new one in its place.
+    #   4. It runs docker compose up -d and waits up to 2 minutes for health=healthy.
+    #
+    # "previous" swaps the file and the .previous file and runs up -d, so a second run of "previous"
+    # goes forward again.
+    #
+    # Exit code 0: started and healthy, or nothing to do. 1: the pull, the start or the health check
+    # failed. 2: a folder, the key, the file of this host or the .previous file is missing, or the file
+    # has no komodo-periphery image.
+
+    REPO_URL="git@<forgejo-ssh-host>:<your-user>/<your-repo>.git"
+
+    BASE_DIRS="${PERIPHERY_BASE_DIRS:-<appdata>}"
+    HOST="${PERIPHERY_HOST-$(hostname -s)}"
+    HOST="${HOST,,}"
+    WAIT_SECONDS="${PERIPHERY_WAIT_SECONDS:-120}"
+    CONTAINER="komodo-periphery"
+
+    say() { echo "update_periphery: $*"; }
+    fail() { echo "update_periphery: $*" >&2; }
+
+    # find_base: print the first folder of BASE_DIRS that has komodo/docker-compose.yml.
+    find_base() {
+      local dir
+      for dir in $BASE_DIRS; do
+        if [ -f "$dir/komodo/docker-compose.yml" ]; then
+          printf '%s' "$dir"
+          return 0
+        fi
+      done
+      return 1
+    }
+
+    # image_of FILE: the komodo-periphery image line of a Compose file, or nothing.
+    image_of() {
+      sed -n 's/^[[:space:]]*image:[[:space:]]*\(ghcr\.io\/moghtech\/komodo-periphery:[^[:space:]]*\).*/\1/p' "$1" | head -n 1
+    }
+
+    # start FILE: run up -d, then wait for the health check of the container.
+    start() {
+      local state waited=0
+      if ! docker compose -f "$1" up -d; then
+        fail "docker compose up -d failed. Run with \"previous\" to start the old file again."
+        return 1
+      fi
+      while :; do
+        state=$(docker inspect "$CONTAINER" --format '{{.Config.Image}}  {{.State.Status}}  health={{.State.Health.Status}}' 2>&1)
+        case "$state" in
+          *health=healthy*) say "$state"; return 0 ;;
+          *health=starting*) ;;
+          *) break ;;
+        esac
+        [ "$waited" -ge "$WAIT_SECONDS" ] && break
+        sleep 5
+        waited=$((waited + 5))
+      done
+      fail "$state"
+      fail "Periphery is not healthy. Read: docker logs --tail 50 $CONTAINER. Run with \"previous\" to start the old file again."
+      return 1
+    }
+
+    go_back() {
+      local live="$1/komodo/docker-compose.yml"
+      if [ ! -f "$live.previous" ]; then
+        fail "there is no $live.previous. Nothing changed."
+        return 2
+      fi
+      mv -f "$live" "$live.swap" && mv -f "$live.previous" "$live" && mv -f "$live.swap" "$live.previous" ||
+        { fail "the swap in $1/komodo failed."; return 1; }
+      say "went back from $(image_of "$live.previous") to $(image_of "$live"). Run \"previous\" again to go forward."
+      start "$live"
+    }
+
+    main() {
+      local base live clone key known new old
+      case "${1:-}" in
+        "" | previous) ;;
+        *) fail "'$1' is not a valid argument. Use no argument, or \"previous\"."; return 2 ;;
+      esac
+      if ! [[ "$HOST" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+        fail "the host name '$HOST' is not a plain name. Nothing changed."
+        return 2
+      fi
+      if ! base=$(find_base); then
+        fail "no base folder with komodo/docker-compose.yml in: $BASE_DIRS. Nothing changed."
+        return 2
+      fi
+      if [ "${1:-}" = "previous" ]; then
+        go_back "$base"
+        return
+      fi
+
+      live="$base/komodo/docker-compose.yml"
+      clone="$base/tools/<your-repo>"
+      key="$base/tools/git-ssh/id_ed25519"
+      known="$base/tools/git-ssh/known_hosts"
+      if [ ! -f "$key" ] || [ ! -f "$known" ]; then
+        fail "the deploy key $key or the host key file $known is missing. Nothing changed."
+        return 2
+      fi
+      export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$known -o StrictHostKeyChecking=yes"
+
+      if [ -d "$clone/.git" ]; then
+        git -C "$clone" pull --ff-only --prune --quiet ||
+          { fail "git pull in $clone failed. Nothing changed."; return 1; }
+      else
+        git clone --quiet "$REPO_URL" "$clone" ||
+          { fail "git clone of $REPO_URL into $clone failed. Nothing changed."; return 1; }
+      fi
+      say "repo: $(git -C "$clone" log --oneline -1 2>&1)"
+
+      new="$clone/komodo/periphery-$HOST/docker-compose.yml"
+      if [ ! -f "$new" ]; then
+        fail "the repo has no komodo/periphery-$HOST/docker-compose.yml. Nothing changed."
+        return 2
+      fi
+      if [ -z "$(image_of "$new")" ]; then
+        fail "$new has no komodo-periphery image. Nothing changed."
+        return 2
+      fi
+      old=$(image_of "$live")
+      if cmp -s "$new" "$live"; then
+        say "$live is already the file of the repo: ${old:-no image}. Nothing changed."
+        return 0
+      fi
+
+      cp -p "$live" "$live.previous" || { fail "could not keep the old file as $live.previous. Nothing changed."; return 1; }
+      cp "$new" "$live.new" && chmod 644 "$live.new" && mv -f "$live.new" "$live" ||
+        { fail "could not write $live. Run with \"previous\" to restore the old file."; return 1; }
+      say "was: ${old:-no image}"
+      say "now: $(image_of "$live")"
+      say "the old file is $live.previous."
+      start "$live"
+    }
+
+    main "$@"
+    ```
+
 ## The stack map and the pins
 
 `split_stacks.py` reads two files for each server. [Move the stacks](move-stacks.md#write-the-stack-map) explains each key of the map, and [Back up and record](backup.md#pin-the-images) explains how to write the pins.
@@ -4240,7 +4412,7 @@ Komodo Core, Mongo and the Periphery of `server-a`. Replace `<komodo-host>` with
     services:
       mongo:
         container_name: komodo-mongo
-        image: mongo:8.0.34@sha256:b9924c330a8bbc5800fe9c69f04a84e221eca7b28fd049a0354147d9908fa142
+        image: mongo:8.0.40@sha256:a41c17abd625b1417858c7c316906cf295f219a8d2fa19340b96be04b3233908
         labels:
           komodo.skip: # Prevent Komodo from stopping with StopAllContainers
         command: --quiet --wiredTigerCacheSizeGB 0.25
@@ -4254,7 +4426,7 @@ Komodo Core, Mongo and the Periphery of `server-a`. Replace `<komodo-host>` with
 
       core:
         container_name: komodo-core
-        image: ghcr.io/moghtech/komodo-core:2.3.4@sha256:91b2afd7b3bb2abea0ebd3046d65ec457eb1f3d505868d1d60cb0f8562490ef9
+        image: ghcr.io/moghtech/komodo-core:2.4.0@sha256:696ccc8a657c7ebb1020ef3adfd4c02e360f11bd9f58867b01adc36c6bd871aa
         labels:
           komodo.skip: # Prevent Komodo from stopping with StopAllContainers
         init: true
@@ -4280,7 +4452,7 @@ Komodo Core, Mongo and the Periphery of `server-a`. Replace `<komodo-host>` with
 
       periphery:
         container_name: komodo-periphery
-        image: ghcr.io/moghtech/komodo-periphery:2.3.4@sha256:fb4b52961fcce7a31e3776930e422967b6640f653de876f59f26dea243e29beb
+        image: ghcr.io/moghtech/komodo-periphery:2.4.0@sha256:f7bc1821f469c3e689411467685d210a785e6a76cc51337113dbced26a5ddef3
         labels:
           komodo.skip: # Prevent Komodo from stopping with StopAllContainers
         init: true
@@ -4333,7 +4505,7 @@ The Periphery of `server-b`, which connects out to Core through the restricted r
     services:
       periphery:
         container_name: komodo-periphery
-        image: ghcr.io/moghtech/komodo-periphery:2.3.4@sha256:fb4b52961fcce7a31e3776930e422967b6640f653de876f59f26dea243e29beb
+        image: ghcr.io/moghtech/komodo-periphery:2.4.0@sha256:f7bc1821f469c3e689411467685d210a785e6a76cc51337113dbced26a5ddef3
         labels:
           komodo.skip: # Prevent Komodo from stopping with StopAllContainers
         init: true
@@ -4377,7 +4549,7 @@ The Periphery of an Unraid server, which connects to Core directly on the LAN. R
     services:
       periphery:
         container_name: komodo-periphery
-        image: ghcr.io/moghtech/komodo-periphery:2.3.4@sha256:fb4b52961fcce7a31e3776930e422967b6640f653de876f59f26dea243e29beb
+        image: ghcr.io/moghtech/komodo-periphery:2.4.0@sha256:f7bc1821f469c3e689411467685d210a785e6a76cc51337113dbced26a5ddef3
         labels:
           komodo.skip: # Prevent Komodo from stopping with StopAllContainers
           net.unraid.docker.icon: "https://raw.githubusercontent.com/moghtech/komodo/main/docsite/static/img/komodo-512x512.png"

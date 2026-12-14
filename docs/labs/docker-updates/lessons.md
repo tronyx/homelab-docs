@@ -102,6 +102,10 @@ A Procedure runs after a push, but no stack deploys. Its log shows only `executi
 
 A Stack that never deployed can count as changed. If a Procedure names it, a push can create its containers a second time, next to the running ones. Deploy each new Stack once by hand. Then add it to the Procedure.
 
+### A Komodo clone can be older than the last merge
+
+Komodo pulls its clone of the repository on a server only when a Procedure or a Deploy runs on that server. Komodo does not deploy files under `komodo/`, so a merge that changes only a Periphery file starts no Procedure. A copy of that file from the Komodo clone is then the old file. A SHA256 comparison with the file in the repository catches it. On an Unraid server, [Update Periphery with a script](unraid.md#update-periphery-with-a-script) uses a clone of its own.
+
 ## SWAG
 
 ### Every site is down after SWAG restarts
@@ -173,6 +177,10 @@ With SSH passthrough, Forgejo and the host share one `authorized_keys` file, whi
 ### HTTPS pushes hang on Windows
 
 On a Windows PC, an HTTPS remote can make Git Credential Manager open a browser for the sign-in, and that can hang. Use an SSH remote on the PC.
+
+### Old branch names block git pull
+
+`git pull` can stop with `cannot lock ref 'refs/remotes/origin/renovate/komodo'` and the hint `try running 'git remote prune origin'`. Renovate had used branch names such as `renovate/komodo/mongo-8.0.40`, and later used `renovate/komodo`. Git keeps tracking refs as files, so the old refs are a folder with the new name. The fetch cannot make the new ref, and the pull merges nothing. `git remote prune origin` removes the tracking refs of the branches that the remote no longer has. It does not change a local branch or a commit. Run the pull again after the prune. `git pull --prune` does both in one step.
 
 ## Oracle Linux
 

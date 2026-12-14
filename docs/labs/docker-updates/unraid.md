@@ -228,7 +228,45 @@ Do the steps of [Connect server-b](komodo.md#connect-server-b), with these chang
 
 When the onboarding is done, the server `server-c` shows OK in Komodo with all of its containers. Delete the onboarding key.
 
-To update Periphery after you merge a `komodo` pull request, copy the file again as above. Then run `docker compose -f <appdata>/komodo/docker-compose.yml up -d` on `server-c`.
+To update Periphery after you merge a `komodo` pull request, use the script below.
+
+### Update Periphery with a script
+
+Komodo pulls its own clone only when a Procedure runs. So after you merge a `komodo` pull request, that clone can still be older than the merge. `tools/update_periphery.sh` ([Scripts](scripts.md#the-unraid-scripts)) gives `server-c` its own clone, as `server-a` and `server-b` have, and updates Periphery from it. It runs as the User Script `Update_Periphery`, with the schedule "Schedule Disabled". Replace `<appdata>` and the address of your repository in its text.
+
+The script reads a deploy key and the host key of your Forgejo SSH host from `<appdata>/tools/git-ssh`. A deploy key is an SSH key that can read one repository and nothing else. Unraid keeps root's home folder in RAM, so the script gives both keys to git with `GIT_SSH_COMMAND`.
+
+1. On `server-c`, as root, make the key and pin the host key:
+
+    ```bash
+    d=<appdata>/tools/git-ssh
+    install -d -m 700 "$d"
+    ssh-keygen -q -t ed25519 -N "" -C "update-periphery@server-c" -f "$d/id_ed25519"
+    ssh-keyscan -t ed25519 <forgejo-ssh-host> 2>/dev/null > "$d/known_hosts"
+    chmod 600 "$d/id_ed25519"; chmod 644 "$d/known_hosts" "$d/id_ed25519.pub"
+    ssh-keygen -lf "$d/known_hosts"; cat "$d/id_ed25519.pub"
+    ```
+
+2. On `server-a`, show the host key that it already trusts. The ED25519 fingerprint must be the same as in step 1. If it is different, stop:
+
+    ```bash
+    ssh-keygen -l -F <forgejo-ssh-host> -f /root/.ssh/known_hosts
+    ```
+
+3. In Forgejo, open the repository, then Settings, then Deploy keys. Add the public key, and leave "Enable write access" off.
+4. Add the User Script `Update_Periphery` with the text of the script. Make sure that the SHA256 of `/boot/config/plugins/user.scripts/scripts/Update_Periphery/script` is the same as that of the file in your clone.
+5. Click Run Script. The first run clones the repository. If Periphery already runs the file of the repository, the output ends with `already the file of the repo`, and nothing restarts.
+
+After you merge a `komodo` pull request, click Run Script. A run does these steps:
+
+1. It pulls the clone with `--ff-only` and `--prune`.
+2. It compares `komodo/periphery-<host>/docker-compose.yml` of the clone with `<appdata>/komodo/docker-compose.yml`. The host name comes from `hostname -s`. If the two files are the same, it stops.
+3. It keeps the running file as `docker-compose.yml.previous`, and copies the new file in its place.
+4. It runs `docker compose up -d`, and waits up to 2 minutes for `health=healthy`.
+
+With `previous` as the first argument, the script swaps the file and the `.previous` file and starts Periphery, with no git. A second run goes forward again.
+
+The exit code 0 means started and healthy, or nothing to do. 1 means that the pull, the start or the health check failed. 2 means that a folder, the key, the file of the host or the `.previous` file is missing, or that the file has no `komodo-periphery` image.
 
 ## Create the Repo and the Stack
 
