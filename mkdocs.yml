@@ -147,3 +147,7 @@ nav:
         - labs/docker-updates/scripts.md
   - GITOPS LAB:
     - Production-Like GitOps Lab: labs/gitops.md
+  - KOMETA:
+    - kometa/index.md
+    - Anime:
+      - kometa/anime/kometa-anime.md
